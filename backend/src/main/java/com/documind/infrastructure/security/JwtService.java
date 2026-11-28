@@ -37,6 +37,7 @@ public class JwtService {
     private static final String CLAIM_FULL_NAME = "fullName";
     private static final String CLAIM_ROLE = "role";
     private static final String CLAIM_ISSUED_AT_MILLIS = "iatMs";
+    private static final String CLAIM_SESSION_ID = "sid";
 
     private final JwtProperties properties;
     private final SecretKey signingKey;
@@ -86,10 +87,18 @@ public class JwtService {
      * Generates a signed stateless JWT access token embedding canonical user and RBAC claims.
      */
     public IssuedAccessToken generateAccessToken(UserEntity user) {
+        return generateAccessToken(user, UUID.randomUUID());
+    }
+
+    /**
+     * Generates a signed stateless JWT access token bound to a specific refresh session family ({@code sid}).
+     */
+    public IssuedAccessToken generateAccessToken(UserEntity user, UUID sessionId) {
         Objects.requireNonNull(user, "user must not be null");
         UUID userId = Objects.requireNonNull(user.getId(), "user.id must not be null");
         UUID departmentId = Objects.requireNonNull(user.getDepartmentId(), "user.departmentId must not be null");
         Role role = Objects.requireNonNull(user.getRole(), "user.role must not be null");
+        UUID effectiveSessionId = sessionId != null ? sessionId : UUID.randomUUID();
 
         long issuedAtMillis = monotonicClockMillis.nextMillis(clock);
         Instant now = Instant.ofEpochMilli(issuedAtMillis);
@@ -107,6 +116,7 @@ public class JwtService {
             .claim(CLAIM_FULL_NAME, user.getFullName())
             .claim(CLAIM_ROLE, role.name())
             .claim(CLAIM_ISSUED_AT_MILLIS, issuedAtMillis)
+            .claim(CLAIM_SESSION_ID, effectiveSessionId.toString())
             .signWith(signingKey)
             .compact();
 
@@ -133,6 +143,10 @@ public class JwtService {
             String email = requireNonBlank(claims.get(CLAIM_EMAIL, String.class), CLAIM_EMAIL);
             String fullName = requireNonBlank(claims.get(CLAIM_FULL_NAME, String.class), CLAIM_FULL_NAME);
             Role role = parseRole(claims.get(CLAIM_ROLE, String.class));
+            String rawSessionId = claims.get(CLAIM_SESSION_ID, String.class);
+            UUID sessionId = (rawSessionId != null && !rawSessionId.isBlank())
+                ? parseUuid(rawSessionId, CLAIM_SESSION_ID)
+                : null;
             Date issuedAtDate = claims.getIssuedAt();
             Date expirationDate = claims.getExpiration();
             if (issuedAtDate == null || expirationDate == null) {
@@ -147,7 +161,8 @@ public class JwtService {
                 fullName,
                 role,
                 issuedAt,
-                expirationDate.toInstant()
+                expirationDate.toInstant(),
+                sessionId
             );
         } catch (ExpiredJwtException ex) {
             throw new InvalidTokenException(InvalidTokenException.CODE_TOKEN_EXPIRED, "Access token has expired", ex);

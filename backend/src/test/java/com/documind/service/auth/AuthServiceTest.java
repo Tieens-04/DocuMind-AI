@@ -14,6 +14,8 @@ import com.documind.domain.enums.Role;
 import com.documind.exception.AccountDisabledException;
 import com.documind.exception.InvalidCredentialsException;
 import com.documind.exception.InvalidTokenException;
+import com.documind.exception.RateLimitExceededException;
+import com.documind.infrastructure.ratelimit.RateLimitService;
 import com.documind.infrastructure.security.CustomUserDetails;
 import com.documind.infrastructure.security.JwtProperties;
 import com.documind.infrastructure.security.JwtService;
@@ -411,22 +413,37 @@ class AuthServiceTest {
         );
         verifyNoInteractions(tokenBlacklistService);
 
-        // Owned active refresh token -> blacklists jti and revokes single token
+        // Owned active refresh token -> blacklists jti (extending to preview expiry floor) and revokes single session family
+        UUID sessionId = UUID.fromString("33333333-3333-3333-3333-333333333333");
+        CustomUserDetails sessionPrincipal = new CustomUserDetails(
+            USER_ID,
+            HR_DEPT_ID,
+            "manager.hr@documind.ai",
+            "HR Manager",
+            Role.DEPARTMENT_MANAGER,
+            "jti-logout-1",
+            tokenExp,
+            sessionId
+        );
         String rawOwned = "owned-refresh-token";
         String ownedHash = RefreshTokenHasher.sha256Hex(rawOwned);
         RefreshTokenEntity owned = new RefreshTokenEntity();
         owned.setUser(buildUser(USER_ID, HR_DEPT_ID, "manager.hr@documind.ai", "p", Role.DEPARTMENT_MANAGER, true));
+        owned.setSessionId(sessionId);
         owned.setTokenHash(ownedHash);
         when(refreshTokenRepository.findByTokenHash(ownedHash)).thenReturn(Optional.of(owned));
         when(refreshTokenRepository.findByTokenHashForUpdate(ownedHash)).thenReturn(Optional.of(owned));
 
-        authService.logout(principal, new LogoutRequest(rawOwned), "10.0.0.8");
+        authService.logout(sessionPrincipal, new LogoutRequest(rawOwned), "10.0.0.8");
 
-        verify(tokenBlacklistService).blacklist("jti-logout-1", tokenExp);
+        verify(tokenBlacklistService).blacklist("jti-logout-1", FIXED_NOW.plus(Duration.ofMinutes(15)));
+        verify(refreshTokenRepository).revokeAllActiveBySessionId(sessionId, OffsetDateTime.ofInstant(FIXED_NOW, ZoneOffset.UTC));
+        verify(tokenBlacklistService).revokeSession(sessionId, Duration.ofMinutes(15));
         assertThat(owned.getRevokedAt()).isEqualTo(OffsetDateTime.ofInstant(FIXED_NOW, ZoneOffset.UTC));
         verify(refreshTokenRepository, never()).revokeAllActiveByUserId(any(), any());
+        verify(tokenBlacklistService, never()).revokeAllUserTokens(any(), any());
 
-        // Owned already-rotated refresh token (raced in-flight refresh) -> revokes replacement chain (all active sessions)
+        // Owned already-rotated refresh token (raced in-flight refresh) -> revokes replacement chain in DB AND Redis
         String rawRotated = "rotated-refresh-token";
         String rotatedHash = RefreshTokenHasher.sha256Hex(rawRotated);
         RefreshTokenEntity rotatedOld = new RefreshTokenEntity();
@@ -439,11 +456,73 @@ class AuthServiceTest {
 
         authService.logout(principal, new LogoutRequest(rawRotated), "10.0.0.8");
         verify(refreshTokenRepository).revokeAllActiveByUserId(USER_ID, OffsetDateTime.ofInstant(FIXED_NOW, ZoneOffset.UTC));
+        verify(tokenBlacklistService).revokeAllUserTokens(USER_ID, Duration.ofMinutes(15));
 
-        // Without refreshToken -> revoke all sessions for caller
+        // Without refreshToken -> revoke all sessions for caller in DB AND Redis
         authService.logout(principal, null, "10.0.0.8");
         verify(refreshTokenRepository, org.mockito.Mockito.times(2))
             .revokeAllActiveByUserId(USER_ID, OffsetDateTime.ofInstant(FIXED_NOW, ZoneOffset.UTC));
+        verify(tokenBlacklistService, org.mockito.Mockito.times(2))
+            .revokeAllUserTokens(USER_ID, Duration.ofMinutes(15));
+    }
+
+    @Test
+    void loginPropagatesSameSessionIdAcrossRefreshAndChecksRateLimitBeforeBcrypt() {
+        RateLimitService rateLimitService = mock(RateLimitService.class);
+        AuthService rateLimitedAuthService = new AuthService(
+            userRepository,
+            refreshTokenRepository,
+            auditLogRepository,
+            transactionManager,
+            passwordEncoder,
+            jwtService,
+            tokenBlacklistService,
+            rateLimitService,
+            Duration.ofMinutes(20),
+            Clock.fixed(FIXED_NOW, ZoneOffset.UTC)
+        );
+
+        // 1. Rate-limit rejection fires BEFORE DB user lookup or BCrypt hashing
+        org.mockito.Mockito.doThrow(new RateLimitExceededException(30L, "Too many login attempts"))
+            .when(rateLimitService)
+            .consumeLoginAttempt("10.0.0.1", "brute@documind.ai", "/api/v1/auth/login");
+
+        assertThatThrownBy(() -> rateLimitedAuthService.login(
+            new LoginRequest("Brute@DocuMind.ai", "Pass@2026!"),
+            "Agent",
+            "10.0.0.1"
+        )).isInstanceOf(RateLimitExceededException.class);
+        verifyNoInteractions(userRepository, refreshTokenRepository);
+
+        // 2. Normal login + refresh preserves identical sid claim across rotated tokens
+        UserEntity user = buildUser(USER_ID, HR_DEPT_ID, "manager.hr@documind.ai", "DocuMind@2026!", Role.DEPARTMENT_MANAGER, true);
+        when(userRepository.findByEmailIgnoreCase("manager.hr@documind.ai")).thenReturn(Optional.of(user));
+        when(userRepository.lockUserByIdForUpdate(USER_ID)).thenReturn(Optional.of(USER_ID));
+        when(userRepository.findWithDepartmentById(USER_ID)).thenReturn(Optional.of(user));
+        when(refreshTokenRepository.save(any(RefreshTokenEntity.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        AuthTokenResponse loginRes = rateLimitedAuthService.login(
+            new LoginRequest("manager.hr@documind.ai", "DocuMind@2026!"),
+            "Agent",
+            "10.0.0.2"
+        );
+        UUID loginSid = jwtService.parseAndValidateAccessToken(loginRes.accessToken()).sessionId();
+        assertThat(loginSid).isNotNull();
+
+        ArgumentCaptor<RefreshTokenEntity> savedTokenCaptor = ArgumentCaptor.forClass(RefreshTokenEntity.class);
+        verify(refreshTokenRepository).save(savedTokenCaptor.capture());
+        assertThat(savedTokenCaptor.getValue().getSessionId()).isEqualTo(loginSid);
+
+        RefreshTokenEntity persisted = savedTokenCaptor.getValue();
+        when(refreshTokenRepository.findByTokenHash(persisted.getTokenHash())).thenReturn(Optional.of(persisted));
+        when(refreshTokenRepository.findByTokenHashForUpdate(persisted.getTokenHash())).thenReturn(Optional.of(persisted));
+
+        AuthTokenResponse rotatedRes = rateLimitedAuthService.refresh(
+            new RefreshTokenRequest(loginRes.refreshToken()),
+            "Agent",
+            "10.0.0.2"
+        );
+        assertThat(jwtService.parseAndValidateAccessToken(rotatedRes.accessToken()).sessionId()).isEqualTo(loginSid);
     }
 
     @Test

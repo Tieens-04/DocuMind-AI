@@ -25,6 +25,9 @@ class RateLimitPropertiesTest {
 
         assertThat(defaults.limitFor(RateLimitOperation.UPLOAD, Role.DEPARTMENT_MANAGER)).isEqualTo(5);
         assertThat(defaults.limitFor(RateLimitOperation.UPLOAD, Role.SYSTEM_ADMIN)).isEqualTo(10);
+        assertThat(defaults.login().period()).isEqualTo(Duration.ofMinutes(1));
+        assertThat(defaults.login().ipEmailLimit()).isEqualTo(10);
+        assertThat(defaults.login().ipLimit()).isEqualTo(60);
         assertThatThrownBy(() -> defaults.limitFor(RateLimitOperation.UPLOAD, Role.STANDARD_EMPLOYEE))
             .isInstanceOf(DocumentAccessDeniedException.class);
     }
@@ -45,6 +48,9 @@ class RateLimitPropertiesTest {
             .isInstanceOf(IllegalArgumentException.class);
 
         assertThatThrownBy(() -> new RateLimitProperties.UploadLimits(Duration.ofMinutes(1), 5, 100_001))
+            .isInstanceOf(IllegalArgumentException.class);
+
+        assertThatThrownBy(() -> new RateLimitProperties.LoginLimits(Duration.ofMinutes(1), 0, 60))
             .isInstanceOf(IllegalArgumentException.class);
     }
 }

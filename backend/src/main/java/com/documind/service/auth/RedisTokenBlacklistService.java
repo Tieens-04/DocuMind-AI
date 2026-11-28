@@ -26,6 +26,7 @@ import java.util.function.Supplier;
 public class RedisTokenBlacklistService implements TokenBlacklistService {
 
     public static final String KEY_PREFIX = "auth:blacklist:jti:";
+    public static final String SESSION_REVOKE_KEY_PREFIX = "auth:revoke:sid:";
     public static final String USER_REVOKE_KEY_PREFIX = "auth:revoke-before:user:";
     private static final String BLACKLISTED_MARKER = "1";
     private static final DefaultRedisScript<Long> USER_REVOKE_MONOTONIC_SCRIPT = createUserRevokeScript();
@@ -99,6 +100,22 @@ public class RedisTokenBlacklistService implements TokenBlacklistService {
     }
 
     @Override
+    public void revokeSession(UUID sessionId, Duration ttl) {
+        if (sessionId == null || ttl == null || ttl.isZero() || ttl.isNegative()) {
+            return;
+        }
+        StringRedisTemplate redis = requireRedisTemplate();
+        try {
+            redis.opsForValue().set(SESSION_REVOKE_KEY_PREFIX + sessionId, BLACKLISTED_MARKER, ttl);
+        } catch (DataAccessException ex) {
+            throw new AuthStateStoreUnavailableException(
+                "Authentication revocation store is temporarily unavailable",
+                ex
+            );
+        }
+    }
+
+    @Override
     public void revokeAllUserTokens(UUID userId, Duration ttl) {
         if (userId == null || ttl == null || ttl.isZero() || ttl.isNegative()) {
             return;
@@ -129,32 +146,66 @@ public class RedisTokenBlacklistService implements TokenBlacklistService {
 
     @Override
     public boolean isTokenRevoked(String jti, UUID userId, Instant issuedAt) {
-        if ((jti == null || jti.isBlank()) && userId == null) {
+        return isTokenRevoked(jti, null, userId, issuedAt);
+    }
+
+    @Override
+    public boolean isTokenRevoked(String jti, UUID sessionId, UUID userId, Instant issuedAt) {
+        boolean hasJti = jti != null && !jti.isBlank();
+        boolean hasSession = sessionId != null;
+        boolean hasUser = userId != null;
+        if (!hasJti && !hasSession && !hasUser) {
             return false;
         }
         StringRedisTemplate redis = requireRedisTemplate();
         try {
-            if (userId == null) {
-                return Boolean.TRUE.equals(redis.hasKey(KEY_PREFIX + jti.trim()));
-            }
-            if (jti == null || jti.isBlank()) {
-                String userMarker = redis.opsForValue().get(USER_REVOKE_KEY_PREFIX + userId);
-                return isIssuedAtRevoked(userMarker, issuedAt);
+            if (!hasSession) {
+                if (!hasUser) {
+                    return Boolean.TRUE.equals(redis.hasKey(KEY_PREFIX + jti.trim()));
+                }
+                if (!hasJti) {
+                    String userMarker = redis.opsForValue().get(USER_REVOKE_KEY_PREFIX + userId);
+                    return isIssuedAtRevoked(userMarker, issuedAt);
+                }
             }
 
-            List<String> values = redis.opsForValue().multiGet(List.of(
-                KEY_PREFIX + jti.trim(),
-                USER_REVOKE_KEY_PREFIX + userId
-            ));
-            if (values == null || values.size() < 2) {
+            java.util.ArrayList<String> keys = new java.util.ArrayList<>(3);
+            int jtiIdx = -1;
+            int sessionIdx = -1;
+            int userIdx = -1;
+            if (hasJti) {
+                jtiIdx = keys.size();
+                keys.add(KEY_PREFIX + jti.trim());
+            }
+            if (hasSession) {
+                sessionIdx = keys.size();
+                keys.add(SESSION_REVOKE_KEY_PREFIX + sessionId);
+            }
+            if (hasUser) {
+                userIdx = keys.size();
+                keys.add(USER_REVOKE_KEY_PREFIX + userId);
+            }
+
+            if (keys.size() == 1 && sessionIdx == 0) {
+                return Boolean.TRUE.equals(redis.hasKey(keys.get(0)));
+            }
+
+            List<String> values = redis.opsForValue().multiGet(keys);
+            if (values == null || values.size() < keys.size()) {
                 throw new AuthStateStoreUnavailableException(
                     "Authentication revocation store returned an incomplete response"
                 );
             }
-            if (values.get(0) != null) {
+            if (jtiIdx >= 0 && values.get(jtiIdx) != null) {
                 return true;
             }
-            return isIssuedAtRevoked(values.get(1), issuedAt);
+            if (sessionIdx >= 0 && values.get(sessionIdx) != null) {
+                return true;
+            }
+            if (userIdx >= 0) {
+                return isIssuedAtRevoked(values.get(userIdx), issuedAt);
+            }
+            return false;
         } catch (DataAccessException ex) {
             throw new AuthStateStoreUnavailableException(
                 "Authentication revocation store is temporarily unavailable",

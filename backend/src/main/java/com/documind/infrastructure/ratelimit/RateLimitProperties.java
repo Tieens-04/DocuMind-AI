@@ -19,7 +19,8 @@ public record RateLimitProperties(
     @DefaultValue("true") boolean enabled,
     @DefaultValue("10s") Duration expirationBuffer,
     ChatLimits chat,
-    UploadLimits upload
+    UploadLimits upload,
+    LoginLimits login
 ) {
 
     public static final boolean DEFAULT_ENABLED = true;
@@ -31,6 +32,9 @@ public record RateLimitProperties(
     public static final Duration DEFAULT_UPLOAD_PERIOD = Duration.ofMinutes(1);
     public static final int DEFAULT_UPLOAD_MANAGER_LIMIT = 5;
     public static final int DEFAULT_UPLOAD_ADMIN_LIMIT = 10;
+    public static final Duration DEFAULT_LOGIN_PERIOD = Duration.ofMinutes(1);
+    public static final int DEFAULT_LOGIN_IP_EMAIL_LIMIT = 10;
+    public static final int DEFAULT_LOGIN_IP_LIMIT = 60;
 
     private static final Duration MIN_PERIOD = Duration.ofMillis(100);
     private static final Duration MAX_PERIOD = Duration.ofHours(24);
@@ -46,6 +50,16 @@ public record RateLimitProperties(
         }
         chat = chat != null ? chat : ChatLimits.defaults();
         upload = upload != null ? upload : UploadLimits.defaults();
+        login = login != null ? login : LoginLimits.defaults();
+    }
+
+    public RateLimitProperties(
+        boolean enabled,
+        Duration expirationBuffer,
+        ChatLimits chat,
+        UploadLimits upload
+    ) {
+        this(enabled, expirationBuffer, chat, upload, LoginLimits.defaults());
     }
 
     public static RateLimitProperties defaults() {
@@ -53,7 +67,8 @@ public record RateLimitProperties(
             DEFAULT_ENABLED,
             DEFAULT_EXPIRATION_BUFFER,
             ChatLimits.defaults(),
-            UploadLimits.defaults()
+            UploadLimits.defaults(),
+            LoginLimits.defaults()
         );
     }
 
@@ -127,6 +142,28 @@ public record RateLimitProperties(
                 DEFAULT_UPLOAD_PERIOD,
                 DEFAULT_UPLOAD_MANAGER_LIMIT,
                 DEFAULT_UPLOAD_ADMIN_LIMIT
+            );
+        }
+    }
+
+    public record LoginLimits(
+        @DefaultValue("1m") Duration period,
+        @DefaultValue("10") int ipEmailLimit,
+        @DefaultValue("60") int ipLimit
+    ) {
+
+        @ConstructorBinding
+        public LoginLimits {
+            period = validatePeriod("login.period", period != null ? period : DEFAULT_LOGIN_PERIOD);
+            validateLimit("login.ipEmailLimit", ipEmailLimit);
+            validateLimit("login.ipLimit", ipLimit);
+        }
+
+        public static LoginLimits defaults() {
+            return new LoginLimits(
+                DEFAULT_LOGIN_PERIOD,
+                DEFAULT_LOGIN_IP_EMAIL_LIMIT,
+                DEFAULT_LOGIN_IP_LIMIT
             );
         }
     }

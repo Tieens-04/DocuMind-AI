@@ -7,8 +7,6 @@ import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.client.config.ClientOverrideConfiguration;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
-import software.amazon.awssdk.services.s3.S3Configuration;
-import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 
 import java.net.URI;
 import java.time.Duration;
@@ -29,18 +27,6 @@ public class MinioConfig {
             .overrideConfiguration(ClientOverrideConfiguration.builder()
                 .apiCallTimeout(S3_API_CALL_TIMEOUT)
                 .apiCallAttemptTimeout(S3_API_CALL_ATTEMPT_TIMEOUT)
-                .build())
-            .build();
-    }
-
-    @Bean
-    public S3Presigner s3Presigner(StorageProperties props) {
-        return S3Presigner.builder()
-            .endpointOverride(URI.create(props.effectivePublicEndpoint()))
-            .credentialsProvider(credentialsProvider(props))
-            .region(resolveRegion(props))
-            .serviceConfiguration(S3Configuration.builder()
-                .pathStyleAccessEnabled(true)
                 .build())
             .build();
     }

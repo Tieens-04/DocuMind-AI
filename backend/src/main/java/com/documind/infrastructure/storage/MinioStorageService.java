@@ -15,11 +15,8 @@ import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectResponse;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
-import software.amazon.awssdk.services.s3.presigner.S3Presigner;
-import software.amazon.awssdk.services.s3.presigner.model.GetObjectPresignRequest;
 
 import java.io.InputStream;
-import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
@@ -34,12 +31,10 @@ public class MinioStorageService {
     private static final String FALLBACK_FILENAME = "document";
 
     private final S3Client s3Client;
-    private final S3Presigner s3Presigner;
     private final StorageProperties props;
 
-    public MinioStorageService(S3Client s3Client, S3Presigner s3Presigner, StorageProperties props) {
+    public MinioStorageService(S3Client s3Client, StorageProperties props) {
         this.s3Client = Objects.requireNonNull(s3Client, "s3Client must not be null");
-        this.s3Presigner = Objects.requireNonNull(s3Presigner, "s3Presigner must not be null");
         this.props = Objects.requireNonNull(props, "props must not be null");
     }
 
@@ -135,32 +130,6 @@ public class MinioStorageService {
             return baseUrl;
         }
         return baseUrl + "#page=" + pageNumber;
-    }
-
-    public URL generatePresignedGetUrl(String storageKey, String inlineFileName) {
-        return generatePresignedGetUrl(storageKey, inlineFileName, props.presignedExpiry());
-    }
-
-    public URL generatePresignedGetUrl(String storageKey, String inlineFileName, Duration expiry) {
-        Objects.requireNonNull(storageKey, "storageKey must not be null");
-        Duration effectiveExpiry = expiry != null ? expiry : props.presignedExpiry();
-
-        GetObjectRequest getObjectRequest = GetObjectRequest.builder()
-            .bucket(props.bucket())
-            .key(storageKey)
-            .responseContentDisposition(buildInlineContentDisposition(inlineFileName))
-            .build();
-
-        GetObjectPresignRequest presignRequest = GetObjectPresignRequest.builder()
-            .signatureDuration(effectiveExpiry)
-            .getObjectRequest(getObjectRequest)
-            .build();
-
-        try {
-            return s3Presigner.presignGetObject(presignRequest).url();
-        } catch (SdkException ex) {
-            throw new DocumentStorageException("Failed to generate presigned GET URL for storage key: " + storageKey, ex);
-        }
     }
 
     public static String buildInlineContentDisposition(String inlineFileName) {

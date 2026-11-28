@@ -40,6 +40,9 @@ public class RefreshTokenEntity implements Persistable<UUID> {
     @Column(name = "user_id", nullable = false, insertable = false, updatable = false)
     private UUID userId;
 
+    @Column(name = "session_id", nullable = false, updatable = false)
+    private UUID sessionId;
+
     @Column(name = "token_hash", nullable = false, unique = true, length = 64)
     private String tokenHash;
 
@@ -63,6 +66,9 @@ public class RefreshTokenEntity implements Persistable<UUID> {
 
     @PrePersist
     void onPrePersist() {
+        if (sessionId == null) {
+            sessionId = UUID.randomUUID();
+        }
         if (createdAt == null) {
             createdAt = OffsetDateTime.now(ZoneOffset.UTC);
         }
@@ -99,6 +105,14 @@ public class RefreshTokenEntity implements Persistable<UUID> {
 
     public UUID getUserId() {
         return userId != null ? userId : JpaProxyUtils.extractId(user);
+    }
+
+    public UUID getSessionId() {
+        return sessionId;
+    }
+
+    public void setSessionId(UUID sessionId) {
+        this.sessionId = sessionId;
     }
 
     public String getTokenHash() {

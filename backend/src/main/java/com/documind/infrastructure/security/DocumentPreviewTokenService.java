@@ -53,6 +53,7 @@ public class DocumentPreviewTokenService {
     private static final String CLAIM_ROLE = "role";
     private static final String CLAIM_JWT_AUTHENTICATED = "jwt";
     private static final String CLAIM_ACCESS_TOKEN_JTI = "ajti";
+    private static final String CLAIM_SESSION_ID = "sid";
     private static final String CLAIM_ISSUED_AT_MILLIS = "iatMs";
 
     private final JwtProperties jwtProperties;
@@ -136,9 +137,11 @@ public class DocumentPreviewTokenService {
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
         boolean jwtAuthenticated = false;
         String accessTokenJti = null;
+        UUID sessionId = null;
         if (auth != null && auth.getPrincipal() instanceof CustomUserDetails cud) {
             jwtAuthenticated = true;
             accessTokenJti = cud.tokenJti();
+            sessionId = cud.sessionId();
         } else if (!DevCallerFallbackEnabledCondition.isDevFallbackActive(environment)) {
             throw new DocumentAccessDeniedException("Authenticated JWT principal is required to issue preview URL");
         }
@@ -167,6 +170,9 @@ public class DocumentPreviewTokenService {
         }
         if (accessTokenJti != null && !accessTokenJti.isBlank()) {
             builder.claim(CLAIM_ACCESS_TOKEN_JTI, accessTokenJti);
+        }
+        if (sessionId != null) {
+            builder.claim(CLAIM_SESSION_ID, sessionId.toString());
         }
 
         String token = builder.signWith(previewSigningKey).compact();
@@ -206,6 +212,7 @@ public class DocumentPreviewTokenService {
             UUID departmentId = parseOptionalUuid(claims.get(CLAIM_DEPT_ID, String.class));
             Boolean jwtAuthenticated = claims.get(CLAIM_JWT_AUTHENTICATED, Boolean.class);
             String accessTokenJti = claims.get(CLAIM_ACCESS_TOKEN_JTI, String.class);
+            UUID sessionId = parseOptionalUuid(claims.get(CLAIM_SESSION_ID, String.class));
 
             Date expiration = claims.getExpiration();
             Number rawIatMs = claims.get(CLAIM_ISSUED_AT_MILLIS, Number.class);
@@ -230,7 +237,8 @@ public class DocumentPreviewTokenService {
                 isJwt,
                 accessTokenJti,
                 Instant.ofEpochMilli(rawIatMs.longValue()),
-                expiration.toInstant()
+                expiration.toInstant(),
+                sessionId
             );
         } catch (ExpiredJwtException ex) {
             throw new DocumentAccessDeniedException("Document preview URL has expired");
@@ -331,7 +339,32 @@ public class DocumentPreviewTokenService {
         boolean jwtAuthenticated,
         String accessTokenJti,
         Instant issuedAt,
-        Instant expiresAt
+        Instant expiresAt,
+        UUID sessionId
     ) {
+        public VerifiedPreviewClaims(
+            UUID documentId,
+            int docVersion,
+            UUID userId,
+            UUID departmentId,
+            Role role,
+            boolean jwtAuthenticated,
+            String accessTokenJti,
+            Instant issuedAt,
+            Instant expiresAt
+        ) {
+            this(
+                documentId,
+                docVersion,
+                userId,
+                departmentId,
+                role,
+                jwtAuthenticated,
+                accessTokenJti,
+                issuedAt,
+                expiresAt,
+                null
+            );
+        }
     }
 }
