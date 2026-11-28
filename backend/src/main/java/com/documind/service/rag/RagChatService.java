@@ -14,6 +14,7 @@ import com.documind.exception.InvalidChatRequestException;
 import com.documind.exception.LlmProviderException;
 import com.documind.exception.ResourceNotFoundException;
 import com.documind.infrastructure.ai.AiProperties;
+import com.documind.infrastructure.ai.DeduplicatingEmbeddingModel;
 import com.documind.infrastructure.ratelimit.RateLimitOperation;
 import com.documind.infrastructure.ratelimit.RateLimitService;
 import com.documind.infrastructure.security.ClientIpResolver;
@@ -25,6 +26,7 @@ import com.documind.service.chat.ChatSessionService;
 import com.documind.service.document.CallerContext;
 import com.documind.service.document.DevCallerFallbackEnabledCondition;
 import com.documind.service.document.DevFallbackCallerContextResolver;
+import com.documind.service.ingestion.OverlappingTokenTextSplitter;
 import org.hibernate.Hibernate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -281,98 +283,167 @@ public class RagChatService {
         UUID auditDepartmentId = turn.auditDepartmentId();
         RagCacheService cacheService = turn.ragCacheService();
 
-        RagCacheService.CacheLookupResult cacheLookup = cacheService != null
-            ? cacheService.lookup(rbacScope, normalizedQuestion, recentHistory, turn.preloadedDepartmentVersion())
-            : RagCacheService.CacheLookupResult.miss(1L, null, 0L, 0L, 0L);
+        RagCacheService.CacheLookupResult cacheLookup;
+        List<RetrievedChunk> chunks;
+        QueryContextualizerService.ContextualizedQuery contextualized;
+        long versionBeforeRetrieval;
+        try (DeduplicatingEmbeddingModel.Scope ignoredScope = DeduplicatingEmbeddingModel.openScope()) {
+            cacheLookup = cacheService != null
+                ? cacheService.lookup(rbacScope, normalizedQuestion, recentHistory, turn.preloadedDepartmentVersion())
+                : RagCacheService.CacheLookupResult.miss(1L, null, 0L, 0L, 0L);
 
-        if (cacheLookup.isHit()) {
-            long latencyMs = elapsedMillis(startedAtNanos);
-            ChatSessionService.PersistedTurnResult persisted = persistCompletedTurnOrAuditOnly(
-                chatSessionService,
-                verifiedActor,
-                auditDepartmentId,
-                sessionId,
-                normalizedQuestion,
-                cacheLookup.rewrittenQuery(),
-                cacheLookup.answer(),
-                cacheLookup.citations(),
-                false,
-                cacheLookup.modelProvider(),
-                cacheLookup.cacheTier(),
-                0,
-                0,
-                latencyMs,
-                verifiedCaller.ipAddress()
-            );
-            return new ChatAskResponse(
-                persisted != null ? persisted.sessionId() : null,
-                persisted != null ? persisted.assistantMessageId() : null,
-                cacheLookup.rewrittenQuery(),
-                cacheLookup.answer(),
-                false,
-                cacheLookup.citations(),
-                cacheLookup.modelProvider(),
-                true,
-                cacheLookup.cacheTier(),
-                0,
-                0,
-                latencyMs
-            );
-        }
+            if (cacheLookup.isHit()) {
+                long latencyMs = elapsedMillis(startedAtNanos);
+                ChatSessionService.PersistedTurnResult persisted = persistCompletedTurnOrAuditOnly(
+                    chatSessionService,
+                    verifiedActor,
+                    auditDepartmentId,
+                    sessionId,
+                    normalizedQuestion,
+                    cacheLookup.rewrittenQuery(),
+                    cacheLookup.answer(),
+                    cacheLookup.citations(),
+                    false,
+                    cacheLookup.modelProvider(),
+                    cacheLookup.cacheTier(),
+                    0,
+                    0,
+                    latencyMs,
+                    verifiedCaller.ipAddress()
+                );
+                return new ChatAskResponse(
+                    persisted != null ? persisted.sessionId() : null,
+                    persisted != null ? persisted.assistantMessageId() : null,
+                    cacheLookup.rewrittenQuery(),
+                    cacheLookup.answer(),
+                    false,
+                    cacheLookup.citations(),
+                    cacheLookup.modelProvider(),
+                    true,
+                    cacheLookup.cacheTier(),
+                    0,
+                    0,
+                    latencyMs
+                );
+            }
 
-        boolean skipRewrite = recentHistory.isEmpty();
+            boolean skipRewrite = recentHistory.isEmpty();
 
-        // Turn 1 bypasses QueryContextualizerService completely (0 rewrite tokens, optimal TTFT)
-        QueryContextualizerService.ContextualizedQuery contextualized =
-            (!skipRewrite && contextualizerService != null)
+            // Turn 1 bypasses QueryContextualizerService completely (0 rewrite tokens, optimal TTFT)
+            contextualized = (!skipRewrite && contextualizerService != null)
                 ? contextualizerService.contextualize(normalizedQuestion, recentHistory)
                 : QueryContextualizerService.ContextualizedQuery.skipped(normalizedQuestion);
 
-        long versionBeforeRetrieval = cacheService != null
-            ? cacheService.readAuthoritativeVersion(rbacScope)
-            : cacheLookup.capturedVersion();
+            versionBeforeRetrieval = cacheService != null
+                ? cacheService.readAuthoritativeVersion(rbacScope)
+                : cacheLookup.capturedVersion();
 
-        List<RetrievedChunk> chunks;
-        try {
-            chunks = vectorRetrievalService.retrieve(contextualized.effectiveQuery(), rbacScope);
-        } catch (TransientAiException | NonTransientAiException | RestClientException ex) {
-            long failureLatencyMs = elapsedMillis(startedAtNanos);
-            recordFailureAuditQuietly(
-                verifiedActor,
-                auditDepartmentId,
-                sessionId,
-                chatSessionService,
-                verifiedCaller.ipAddress(),
-                normalizedQuestion,
-                contextualized.promptTokens(),
-                contextualized.completionTokens(),
-                failureLatencyMs,
-                RagConstants.PROVIDER_OLLAMA
-            );
-            throw new LlmProviderException(RagConstants.PROVIDER_OLLAMA, "Embedding provider failed during vector retrieval", ex);
-        } catch (LlmProviderException ex) {
-            long failureLatencyMs = elapsedMillis(startedAtNanos);
-            String failedProvider = ex.provider() != null ? ex.provider() : RagConstants.PROVIDER_OLLAMA;
-            recordFailureAuditQuietly(
-                verifiedActor,
-                auditDepartmentId,
-                sessionId,
-                chatSessionService,
-                verifiedCaller.ipAddress(),
-                normalizedQuestion,
-                contextualized.promptTokens(),
-                contextualized.completionTokens(),
-                failureLatencyMs,
-                failedProvider
-            );
-            throw ex;
-        }
+            try {
+                chunks = vectorRetrievalService.retrieve(contextualized.effectiveQuery(), rbacScope);
+            } catch (TransientAiException | NonTransientAiException | RestClientException ex) {
+                long failureLatencyMs = elapsedMillis(startedAtNanos);
+                recordFailureAuditQuietly(
+                    verifiedActor,
+                    auditDepartmentId,
+                    sessionId,
+                    chatSessionService,
+                    verifiedCaller.ipAddress(),
+                    normalizedQuestion,
+                    contextualized.promptTokens(),
+                    contextualized.completionTokens(),
+                    failureLatencyMs,
+                    RagConstants.PROVIDER_OLLAMA
+                );
+                throw new LlmProviderException(RagConstants.PROVIDER_OLLAMA, "Embedding provider failed during vector retrieval", ex);
+            } catch (LlmProviderException ex) {
+                long failureLatencyMs = elapsedMillis(startedAtNanos);
+                String failedProvider = ex.provider() != null ? ex.provider() : RagConstants.PROVIDER_OLLAMA;
+                recordFailureAuditQuietly(
+                    verifiedActor,
+                    auditDepartmentId,
+                    sessionId,
+                    chatSessionService,
+                    verifiedCaller.ipAddress(),
+                    normalizedQuestion,
+                    contextualized.promptTokens(),
+                    contextualized.completionTokens(),
+                    failureLatencyMs,
+                    failedProvider
+                );
+                throw ex;
+            }
 
-        if (chunks.isEmpty()) {
+            if (chunks.isEmpty()) {
+                long latencyMs = elapsedMillis(startedAtNanos);
+                int totalPromptTokens = contextualized.promptTokens();
+                int totalCompletionTokens = contextualized.completionTokens();
+                String effectiveProvider = contextualized.provider();
+
+                ChatSessionService.PersistedTurnResult persisted = persistCompletedTurnOrAuditOnly(
+                    chatSessionService,
+                    verifiedActor,
+                    auditDepartmentId,
+                    sessionId,
+                    normalizedQuestion,
+                    contextualized.rewrittenQuery(),
+                    RagConstants.SAFE_REFUSAL_MESSAGE,
+                    List.of(),
+                    true,
+                    effectiveProvider,
+                    CacheTier.NONE,
+                    totalPromptTokens,
+                    totalCompletionTokens,
+                    latencyMs,
+                    verifiedCaller.ipAddress()
+                );
+                return new ChatAskResponse(
+                    persisted != null ? persisted.sessionId() : null,
+                    persisted != null ? persisted.assistantMessageId() : null,
+                    contextualized.rewrittenQuery(),
+                    RagConstants.SAFE_REFUSAL_MESSAGE,
+                    true,
+                    List.of(),
+                    effectiveProvider,
+                    totalPromptTokens,
+                    totalCompletionTokens,
+                    latencyMs
+                );
+            }
+
+            // Layer 2b Pre-Prompt Hard Guard enforced inside GroundedSystemPromptService via rbacScope.assertAllAuthorized
+            Message systemMessage = groundedSystemPromptService.buildSystemMessage(chunks, rbacScope);
+            Prompt prompt = buildAnswerPrompt(systemMessage, recentHistory, normalizedQuestion, contextualized);
+
+            ProviderResult result;
+            try {
+                result = invokeChatWithFailover(prompt);
+            } catch (LlmProviderException ex) {
+                long failureLatencyMs = elapsedMillis(startedAtNanos);
+                String failedProvider = ex.provider() != null ? ex.provider() : RagConstants.PROVIDER_GROQ;
+                recordFailureAuditQuietly(
+                    verifiedActor,
+                    auditDepartmentId,
+                    sessionId,
+                    chatSessionService,
+                    verifiedCaller.ipAddress(),
+                    normalizedQuestion,
+                    contextualized.promptTokens(),
+                    contextualized.completionTokens(),
+                    failureLatencyMs,
+                    failedProvider
+                );
+                throw ex;
+            }
+
             long latencyMs = elapsedMillis(startedAtNanos);
-            int totalPromptTokens = contextualized.promptTokens();
-            int totalCompletionTokens = contextualized.completionTokens();
-            String effectiveProvider = contextualized.provider();
+            boolean llmRefused = isSafeRefusalResponse(result.answer());
+            String finalAnswer = llmRefused ? RagConstants.SAFE_REFUSAL_MESSAGE : result.answer();
+            List<CitationDto> finalCitations = llmRefused
+                ? List.of()
+                : chunks.stream().map(RetrievedChunk::citation).toList();
+
+            int totalPromptTokens = contextualized.promptTokens() + result.promptTokens();
+            int totalCompletionTokens = contextualized.completionTokens() + result.completionTokens();
 
             ChatSessionService.PersistedTurnResult persisted = persistCompletedTurnOrAuditOnly(
                 chatSessionService,
@@ -381,116 +452,51 @@ public class RagChatService {
                 sessionId,
                 normalizedQuestion,
                 contextualized.rewrittenQuery(),
-                RagConstants.SAFE_REFUSAL_MESSAGE,
-                List.of(),
-                true,
-                effectiveProvider,
+                finalAnswer,
+                finalCitations,
+                llmRefused,
+                result.provider(),
                 CacheTier.NONE,
                 totalPromptTokens,
                 totalCompletionTokens,
                 latencyMs,
                 verifiedCaller.ipAddress()
             );
+
+            if (cacheService != null && !llmRefused && !finalCitations.isEmpty()) {
+                try {
+                    cacheService.publishIfCurrent(
+                        rbacScope,
+                        versionBeforeRetrieval,
+                        normalizedQuestion,
+                        contextualized.rewrittenQuery(),
+                        recentHistory,
+                        cacheLookup.queryEmbedding(),
+                        finalAnswer,
+                        finalCitations,
+                        false,
+                        result.provider()
+                    );
+                } catch (RuntimeException ex) {
+                    log.warn("Best-effort RAG cache publish failed for scope={}: {}", rbacScope.cacheScopeKey(), ex.getMessage());
+                }
+            }
+
             return new ChatAskResponse(
                 persisted != null ? persisted.sessionId() : null,
                 persisted != null ? persisted.assistantMessageId() : null,
                 contextualized.rewrittenQuery(),
-                RagConstants.SAFE_REFUSAL_MESSAGE,
-                true,
-                List.of(),
-                effectiveProvider,
+                finalAnswer,
+                llmRefused,
+                finalCitations,
+                result.provider(),
+                false,
+                CacheTier.NONE,
                 totalPromptTokens,
                 totalCompletionTokens,
                 latencyMs
             );
         }
-
-        // Layer 2b Pre-Prompt Hard Guard enforced inside GroundedSystemPromptService via rbacScope.assertAllAuthorized
-        Message systemMessage = groundedSystemPromptService.buildSystemMessage(chunks, rbacScope);
-        Prompt prompt = buildAnswerPrompt(systemMessage, recentHistory, normalizedQuestion, contextualized);
-
-        ProviderResult result;
-        try {
-            result = invokeChatWithFailover(prompt);
-        } catch (LlmProviderException ex) {
-            long failureLatencyMs = elapsedMillis(startedAtNanos);
-            String failedProvider = ex.provider() != null ? ex.provider() : RagConstants.PROVIDER_GROQ;
-            recordFailureAuditQuietly(
-                verifiedActor,
-                auditDepartmentId,
-                sessionId,
-                chatSessionService,
-                verifiedCaller.ipAddress(),
-                normalizedQuestion,
-                contextualized.promptTokens(),
-                contextualized.completionTokens(),
-                failureLatencyMs,
-                failedProvider
-            );
-            throw ex;
-        }
-
-        long latencyMs = elapsedMillis(startedAtNanos);
-        boolean llmRefused = isSafeRefusalResponse(result.answer());
-        String finalAnswer = llmRefused ? RagConstants.SAFE_REFUSAL_MESSAGE : result.answer();
-        List<CitationDto> finalCitations = llmRefused
-            ? List.of()
-            : chunks.stream().map(RetrievedChunk::citation).toList();
-
-        int totalPromptTokens = contextualized.promptTokens() + result.promptTokens();
-        int totalCompletionTokens = contextualized.completionTokens() + result.completionTokens();
-
-        ChatSessionService.PersistedTurnResult persisted = persistCompletedTurnOrAuditOnly(
-            chatSessionService,
-            verifiedActor,
-            auditDepartmentId,
-            sessionId,
-            normalizedQuestion,
-            contextualized.rewrittenQuery(),
-            finalAnswer,
-            finalCitations,
-            llmRefused,
-            result.provider(),
-            CacheTier.NONE,
-            totalPromptTokens,
-            totalCompletionTokens,
-            latencyMs,
-            verifiedCaller.ipAddress()
-        );
-
-        if (cacheService != null && !llmRefused && !finalCitations.isEmpty()) {
-            try {
-                cacheService.publishIfCurrent(
-                    rbacScope,
-                    versionBeforeRetrieval,
-                    normalizedQuestion,
-                    contextualized.rewrittenQuery(),
-                    recentHistory,
-                    cacheLookup.queryEmbedding(),
-                    finalAnswer,
-                    finalCitations,
-                    false,
-                    result.provider()
-                );
-            } catch (RuntimeException ex) {
-                log.warn("Best-effort RAG cache publish failed for scope={}: {}", rbacScope.cacheScopeKey(), ex.getMessage());
-            }
-        }
-
-        return new ChatAskResponse(
-            persisted != null ? persisted.sessionId() : null,
-            persisted != null ? persisted.assistantMessageId() : null,
-            contextualized.rewrittenQuery(),
-            finalAnswer,
-            llmRefused,
-            finalCitations,
-            result.provider(),
-            false,
-            CacheTier.NONE,
-            totalPromptTokens,
-            totalCompletionTokens,
-            latencyMs
-        );
     }
 
     PreparedChatTurn prepareTurn(
@@ -745,7 +751,25 @@ public class RagChatService {
         }
 
         QueryContextualizerService.TokenCounts tokens = QueryContextualizerService.extractTokenCounts(response);
-        return new ProviderResult(providerName, text.trim(), tokens.promptTokens(), tokens.completionTokens());
+        String trimmed = text.trim();
+        int resolvedPrompt = tokens.promptTokens() > 0 ? tokens.promptTokens() : estimatePromptTokens(prompt);
+        int resolvedCompletion = tokens.completionTokens() > 0
+            ? tokens.completionTokens()
+            : OverlappingTokenTextSplitter.countCl100kTokens(trimmed);
+        return new ProviderResult(providerName, trimmed, resolvedPrompt, resolvedCompletion);
+    }
+
+    private static int estimatePromptTokens(Prompt prompt) {
+        if (prompt == null || prompt.getInstructions() == null) {
+            return 0;
+        }
+        int total = 0;
+        for (Message message : prompt.getInstructions()) {
+            if (message != null && message.getText() != null) {
+                total += OverlappingTokenTextSplitter.countCl100kTokens(message.getText());
+            }
+        }
+        return total;
     }
 
     String normalizeAndValidateQuestion(String rawQuestion) {

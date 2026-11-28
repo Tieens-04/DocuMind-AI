@@ -261,10 +261,11 @@ public class ChatSessionService {
                     null,
                     hydrated,
                     message.isAbstained(),
-                    message.getPromptTokens() != null ? message.getPromptTokens() : 0,
-                    message.getCompletionTokens() != null ? message.getCompletionTokens() : 0,
-                    message.getLatencyMs(),
-                    message.getModelProvider(),
+                    CacheTier.NONE,
+                    0,
+                    0,
+                    null,
+                    null,
                     message.getCreatedAt()
                 ));
             } else {

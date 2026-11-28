@@ -5,6 +5,7 @@ import com.documind.controller.dto.CitationDto;
 import com.documind.controller.dto.PageResponse;
 import com.documind.controller.dto.chat.ChatMessageResponse;
 import com.documind.controller.dto.chat.ChatSessionResponse;
+import com.documind.domain.enums.CacheTier;
 import com.documind.domain.enums.MessageRole;
 import com.documind.domain.enums.Role;
 import com.documind.exception.DocumentAccessDeniedException;
@@ -160,12 +161,13 @@ class ChatSessionControllerTest {
         CitationDto citation = new CitationDto(docId, "hr.pdf", 2, null, 0.91d, "12 ngày phép.", "http://minio/hr.pdf#page=2");
         ChatMessageResponse assistantMsg = new ChatMessageResponse(
             msgId, sessionId, MessageRole.ASSISTANT, "12 ngày phép.", "Nghỉ phép năm nhân viên chính thức?",
-            List.of(citation), false, 120, 35, 80L, "groq", now
+            List.of(citation), false, CacheTier.L1, 120, 35, 80L, "groq", now
         );
         when(chatSessionService.listMessages(sessionId, caller)).thenReturn(List.of(assistantMsg));
         mockMvc.perform(get("/api/v1/chat/sessions/{id}/messages", sessionId))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$[0].id").value(msgId.toString()))
+            .andExpect(jsonPath("$[0].cacheTier").value("L1"))
             .andExpect(jsonPath("$[0].rewrittenQuery").value("Nghỉ phép năm nhân viên chính thức?"))
             .andExpect(jsonPath("$[0].citations[0].presignedUrl").value("http://minio/hr.pdf#page=2"));
 

@@ -4,6 +4,7 @@ import jakarta.annotation.PreDestroy;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.model.openai.autoconfigure.OpenAiChatProperties;
 import org.springframework.ai.model.openai.autoconfigure.OpenAiConnectionProperties;
+import org.springframework.ai.ollama.OllamaEmbeddingModel;
 import org.springframework.ai.openai.OpenAiChatModel;
 import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.ai.openai.api.OpenAiApi;
@@ -18,6 +19,8 @@ import org.springframework.http.client.reactive.JdkClientHttpConnector;
 
 import java.net.http.HttpClient;
 import java.time.Duration;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 @Configuration
 public class AiModelConfig {
@@ -30,6 +33,7 @@ public class AiModelConfig {
     private static final Duration DEFAULT_WEBCLIENT_CONNECT_TIMEOUT = Duration.ofSeconds(10);
 
     private volatile HttpClient streamingHttpClient;
+    private volatile ExecutorService streamingHttpExecutor;
 
     @Bean
     public WebClientCustomizer streamingWebClientConnectTimeoutCustomizer(
@@ -45,8 +49,11 @@ public class AiModelConfig {
         Duration effectiveTimeout = (connectTimeout != null && !connectTimeout.isNegative() && !connectTimeout.isZero())
             ? connectTimeout
             : DEFAULT_WEBCLIENT_CONNECT_TIMEOUT;
+        ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+        this.streamingHttpExecutor = executor;
         return HttpClient.newBuilder()
             .connectTimeout(effectiveTimeout)
+            .executor(executor)
             .build();
     }
 
@@ -56,6 +63,23 @@ public class AiModelConfig {
         if (client != null) {
             client.close();
         }
+        ExecutorService executor = this.streamingHttpExecutor;
+        if (executor != null) {
+            executor.close();
+        }
+    }
+
+    @Bean
+    public static BeanPostProcessor deduplicatingEmbeddingModelPostProcessor() {
+        return new BeanPostProcessor() {
+            @Override
+            public Object postProcessAfterInitialization(Object bean, String beanName) throws BeansException {
+                if (bean instanceof OllamaEmbeddingModel embeddingModel) {
+                    return new DeduplicatingEmbeddingModel(embeddingModel);
+                }
+                return bean;
+            }
+        };
     }
 
     @Bean

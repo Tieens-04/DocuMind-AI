@@ -52,6 +52,7 @@ import static org.mockito.ArgumentMatchers.anyIterable;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -277,9 +278,16 @@ class RagCacheServiceTest {
         assertThat(result.citations()).hasSize(1);
         verify(semanticCacheRepository).recordHit(l2Entry.id());
 
-        ArgumentCaptor<Duration> ttlCaptor = ArgumentCaptor.forClass(Duration.class);
-        verify(valueOps).set(eq(l1Key), anyString(), ttlCaptor.capture());
-        assertThat(ttlCaptor.getValue()).isEqualTo(Duration.ofMinutes(5));
+        ArgumentCaptor<String> ttlMsCaptor = ArgumentCaptor.forClass(String.class);
+        verify(redisTemplate).execute(
+            any(RedisScript.class),
+            eq(List.of(RagCacheService.L1_INDEX_KEY, l1Key)),
+            anyString(),
+            ttlMsCaptor.capture(),
+            anyString(),
+            eq(String.valueOf(RagProperties.DEFAULT_CACHE_MAX_L1_ENTRIES))
+        );
+        assertThat(Long.parseLong(ttlMsCaptor.getValue())).isEqualTo(Duration.ofMinutes(5).toMillis());
     }
 
     @Test
@@ -312,7 +320,11 @@ class RagCacheServiceTest {
 
         assertThat(staleResult.isHit()).isFalse();
         assertThat(staleResult.cacheTier()).isEqualTo(CacheTier.NONE);
-        verify(valueOps, never()).set(anyString(), anyString(), any(Duration.class));
+        verify(redisTemplate, never()).execute(
+            any(RedisScript.class),
+            argThat((List<String> keys) -> keys != null && !keys.isEmpty() && RagCacheService.L1_INDEX_KEY.equals(keys.getFirst())),
+            any(), any(), any(), any()
+        );
         verify(semanticCacheRepository, never()).recordHit(any());
         verifyNoInteractions(previewTokenService);
 
@@ -354,7 +366,11 @@ class RagCacheServiceTest {
 
         RagCacheService.CacheLookupResult subMsResult = service.lookup(scope, question, List.of());
         assertThat(subMsResult.isHit()).isFalse();
-        verify(valueOps, never()).set(anyString(), anyString(), any(Duration.class));
+        verify(redisTemplate, never()).execute(
+            any(RedisScript.class),
+            argThat((List<String> keys) -> keys != null && !keys.isEmpty() && RagCacheService.L1_INDEX_KEY.equals(keys.getFirst())),
+            any(), any(), any(), any()
+        );
         verify(semanticCacheRepository, never()).recordHit(any());
     }
 
@@ -371,7 +387,11 @@ class RagCacheServiceTest {
             "Câu trả lời cũ", List.of(citation), false, RagConstants.PROVIDER_GROQ
         );
         verifyNoInteractions(semanticCacheRepository);
-        verify(valueOps, never()).set(anyString(), anyString(), any(Duration.class));
+        verify(redisTemplate, never()).execute(
+            any(RedisScript.class),
+            argThat((List<String> keys) -> keys != null && !keys.isEmpty() && RagCacheService.L1_INDEX_KEY.equals(keys.getFirst())),
+            any(), any(), any(), any()
+        );
 
         // 2. Abstained or empty citations -> never cached!
         when(departmentRepository.findCacheVersionById(HR_DEPT_ID)).thenReturn(Optional.of(2L));
@@ -384,9 +404,13 @@ class RagCacheServiceTest {
             "Không có nguồn", List.of(), false, RagConstants.PROVIDER_GROQ
         );
         verifyNoInteractions(semanticCacheRepository);
-        verify(valueOps, never()).set(anyString(), anyString(), any(Duration.class));
+        verify(redisTemplate, never()).execute(
+            any(RedisScript.class),
+            argThat((List<String> keys) -> keys != null && !keys.isEmpty() && RagCacheService.L1_INDEX_KEY.equals(keys.getFirst())),
+            any(), any(), any(), any()
+        );
 
-        // 3. Contextual follow-up (!history.isEmpty()) writes ONLY to isolated ctx L1 key, NEVER L2!
+        // 3. Contextual follow-up (!history.isEmpty()) writes ONLY to isolated ctx L1 key via bounded Lua script, NEVER L2!
         List<ChatMessageEntity> history = List.of(
             historyMsg(MessageRole.USER, "Nghỉ phép năm?", false),
             historyMsg(MessageRole.ASSISTANT, "14 ngày phép.", false)
@@ -396,9 +420,51 @@ class RagCacheServiceTest {
             history, null, "Cộng thêm 1 ngày phép.", List.of(citation), false, RagConstants.PROVIDER_GROQ
         );
         verifyNoInteractions(semanticCacheRepository);
-        ArgumentCaptor<String> ctxKeyCaptor = ArgumentCaptor.forClass(String.class);
-        verify(valueOps).set(ctxKeyCaptor.capture(), anyString(), eq(ragProperties.cache().l1Ttl()));
-        assertThat(ctxKeyCaptor.getValue()).startsWith(RagCacheService.L1_CONTEXT_KEY_PREFIX);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<String>> keysCaptor = ArgumentCaptor.forClass(List.class);
+        verify(redisTemplate).execute(
+            any(RedisScript.class),
+            keysCaptor.capture(),
+            anyString(),
+            eq(String.valueOf(ragProperties.cache().l1Ttl().toMillis())),
+            anyString(),
+            eq(String.valueOf(RagProperties.DEFAULT_CACHE_MAX_L1_ENTRIES))
+        );
+        assertThat(keysCaptor.getValue()).hasSize(2);
+        assertThat(keysCaptor.getValue().get(0)).isEqualTo(RagCacheService.L1_INDEX_KEY);
+        assertThat(keysCaptor.getValue().get(1)).startsWith(RagCacheService.L1_CONTEXT_KEY_PREFIX);
+    }
+
+    @Test
+    void skipsL1WriteWhenSerializedPayloadExceedsMaxL1EntryBytes() {
+        RagProperties tightProps = new RagProperties(
+            RagProperties.RetrievalProperties.defaults(),
+            RagProperties.LlmProperties.defaults(),
+            RagProperties.MemoryProperties.defaults(),
+            RagProperties.SseProperties.defaults(),
+            new RagProperties.CacheProperties(true, Duration.ofMinutes(30), Duration.ofHours(24), 0.94d, Duration.ofHours(24), 1024, 50)
+        );
+        RagCacheService tightService = new RagCacheService(
+            redisTemplate, departmentRepository, documentRepository, semanticCacheRepository,
+            embeddingModel, previewTokenService, objectMapper, tightProps, fixedClock
+        );
+        RbacVectorScope scope = employeeScope(HR_DEPT_ID);
+        when(departmentRepository.findCacheVersionById(HR_DEPT_ID)).thenReturn(Optional.of(1L));
+
+        String oversizedAnswer = "A".repeat(2048);
+        CitationDto citation = new CitationDto(DOC_ID, 1, "hr-leave.pdf", 2, null, 0.91d, "14 ngày.", "http://preview");
+        tightService.publishIfCurrent(
+            scope, 1L, "Câu hỏi lớn?", null, List.of(), unitVector(),
+            oversizedAnswer, List.of(citation), false, RagConstants.PROVIDER_GROQ
+        );
+
+        // L2 pgvector write still executes, while oversized Redis L1 write is skipped safely
+        verify(semanticCacheRepository).save(anyString(), eq(1L), anyString(), anyString(), any(), eq(oversizedAnswer), anyList(), anyString(), any());
+        verify(redisTemplate, never()).execute(
+            any(RedisScript.class),
+            argThat((List<String> keys) -> keys != null && !keys.isEmpty() && RagCacheService.L1_INDEX_KEY.equals(keys.getFirst())),
+            any(), any(), any(), any()
+        );
     }
 
     @Test

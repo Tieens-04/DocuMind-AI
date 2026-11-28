@@ -272,6 +272,11 @@ class ChatSessionServiceTest {
         authorizedAssistantMsg.setRole(MessageRole.ASSISTANT);
         authorizedAssistantMsg.setContent("Nhân viên được 14 ngày phép.");
         authorizedAssistantMsg.setRewrittenQuery("Chính sách nghỉ phép công ty?");
+        authorizedAssistantMsg.setCacheTier(CacheTier.L2);
+        authorizedAssistantMsg.setPromptTokens(120);
+        authorizedAssistantMsg.setCompletionTokens(45);
+        authorizedAssistantMsg.setLatencyMs(95L);
+        authorizedAssistantMsg.setModelProvider("groq");
         authorizedAssistantMsg.setCitations(List.of(
             new CitationPayload(allowedDocId, 1, "hr-handbook-old.pdf", 3, null, 0.91d, "Đoạn trích hợp lệ trang 3."),
             new CitationPayload(allowedDocId, 1, "hr-handbook-old.pdf", 4, null, 0.85d, "Đoạn trích hợp lệ trang 4."),
@@ -285,6 +290,11 @@ class ChatSessionServiceTest {
         revokedAssistantMsg.setRole(MessageRole.ASSISTANT);
         revokedAssistantMsg.setContent("Trần lương bí mật là 100 triệu.");
         revokedAssistantMsg.setRewrittenQuery("Trần lương bí mật M3?");
+        revokedAssistantMsg.setCacheTier(CacheTier.L1);
+        revokedAssistantMsg.setPromptTokens(200);
+        revokedAssistantMsg.setCompletionTokens(60);
+        revokedAssistantMsg.setLatencyMs(42L);
+        revokedAssistantMsg.setModelProvider("groq");
         revokedAssistantMsg.setCitations(List.of(
             new CitationPayload(revokedConfidentialDocId, 1, "hr-salary.pdf", 1, "Mục lương mật", 0.88d, "Lương bí mật 100 triệu."),
             new CitationPayload(crossDeptDocId, 1, "sales-bonus.pdf", 2, "Thưởng kinh doanh", 0.84d, "Thưởng phòng Sales."),
@@ -318,10 +328,11 @@ class ChatSessionServiceTest {
         verify(previewTokenService, never()).issuePreviewUrl(eq(crossDeptDocId), org.mockito.ArgumentMatchers.anyInt(), any());
         verify(previewTokenService, never()).issuePreviewUrl(eq(processingDocId), org.mockito.ArgumentMatchers.anyInt(), any());
 
-        // Authorized turn preserves assistant prose, rewrittenQuery, and fresh preview URLs
+        // Authorized turn preserves assistant prose, rewrittenQuery, cacheTier, and fresh preview URLs
         ChatMessageResponse authorizedResponse = responses.get(1);
         assertThat(authorizedResponse.content()).isEqualTo("Nhân viên được 14 ngày phép.");
         assertThat(authorizedResponse.rewrittenQuery()).isEqualTo("Chính sách nghỉ phép công ty?");
+        assertThat(authorizedResponse.cacheTier()).isEqualTo(CacheTier.L2);
         List<CitationDto> authorizedCitations = authorizedResponse.citations();
         assertThat(authorizedCitations).hasSize(3);
         assertThat(authorizedCitations.get(0).fileName()).isEqualTo("hr-handbook-v2.pdf");
@@ -333,10 +344,15 @@ class ChatSessionServiceTest {
         assertThat(authorizedCitations.get(2).excerpt()).isEqualTo("Hướng dẫn chung.");
 
         // Revoked / cross-dept / non-COMPLETED / deleted cited turn fails closed:
-        // redacts assistant content & rewrittenQuery, strips ALL restricted source metadata, and keeps ONLY still-authorized citation!
+        // redacts assistant content, rewrittenQuery, and sensitive telemetry, and keeps ONLY still-authorized citation!
         ChatMessageResponse revokedResponse = responses.get(2);
         assertThat(revokedResponse.content()).isEqualTo(ChatSessionService.REDACTED_ASSISTANT_CONTENT);
         assertThat(revokedResponse.rewrittenQuery()).isNull();
+        assertThat(revokedResponse.cacheTier()).isEqualTo(CacheTier.NONE);
+        assertThat(revokedResponse.promptTokens()).isZero();
+        assertThat(revokedResponse.completionTokens()).isZero();
+        assertThat(revokedResponse.latencyMs()).isNull();
+        assertThat(revokedResponse.modelProvider()).isNull();
         List<CitationDto> mixedHydratedCitations = revokedResponse.citations();
         assertThat(mixedHydratedCitations).hasSize(1);
         assertThat(mixedHydratedCitations.getFirst().documentId()).isEqualTo(allowedDocId);

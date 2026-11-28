@@ -4,8 +4,10 @@ import com.documind.controller.dto.chat.ChatTokenUsageDto;
 import com.documind.service.rag.RagProperties;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.ai.model.openai.autoconfigure.OpenAiChatProperties;
 import org.springframework.ai.model.openai.autoconfigure.OpenAiConnectionProperties;
+import org.springframework.ai.ollama.OllamaEmbeddingModel;
 import org.springframework.ai.openai.OpenAiChatModel;
 import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.ai.openai.api.OpenAiApi;
@@ -98,7 +100,9 @@ class AiModelConfigTest {
         try (HttpClient configuredClient = config.buildStreamingHttpClient(Duration.ofSeconds(7));
              HttpClient fallbackClient = config.buildStreamingHttpClient(Duration.ZERO)) {
             assertThat(configuredClient.connectTimeout()).contains(Duration.ofSeconds(7));
+            assertThat(configuredClient.executor()).isPresent();
             assertThat(fallbackClient.connectTimeout()).contains(Duration.ofSeconds(10));
+            assertThat(fallbackClient.executor()).isPresent();
         }
 
         WebClientCustomizer customizer = config.streamingWebClientConnectTimeoutCustomizer(Duration.ofSeconds(10));
@@ -182,5 +186,21 @@ class AiModelConfigTest {
         assertThat(clamped.promptTokens()).isZero();
         assertThat(clamped.completionTokens()).isEqualTo(10);
         assertThat(clamped.totalTokens()).isEqualTo(10);
+    }
+
+    @Test
+    void deduplicatingEmbeddingModelPostProcessorWrapsOnceAndPreservesDelegate() {
+        BeanPostProcessor processor = AiModelConfig.deduplicatingEmbeddingModelPostProcessor();
+        OllamaEmbeddingModel raw = org.mockito.Mockito.mock(OllamaEmbeddingModel.class);
+
+        Object wrappedOnce = processor.postProcessAfterInitialization(raw, "ollamaEmbeddingModel");
+        assertThat(wrappedOnce).isInstanceOf(DeduplicatingEmbeddingModel.class);
+        assertThat(DeduplicatingEmbeddingModel.unwrap((EmbeddingModel) wrappedOnce)).isSameAs(raw);
+
+        Object wrappedTwice = processor.postProcessAfterInitialization(wrappedOnce, "ollamaEmbeddingModel");
+        assertThat(wrappedTwice).isSameAs(wrappedOnce);
+
+        EmbeddingModel testDouble = org.mockito.Mockito.mock(EmbeddingModel.class);
+        assertThat(processor.postProcessAfterInitialization(testDouble, "testEmbeddingModel")).isSameAs(testDouble);
     }
 }
