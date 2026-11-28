@@ -11,7 +11,9 @@ import com.documind.domain.enums.Role;
 import com.documind.exception.AdminConflictException;
 import com.documind.exception.InvalidAdminRequestException;
 import com.documind.exception.ResourceNotFoundException;
+import com.documind.infrastructure.persistence.VietnameseSearchNormalizer;
 import com.documind.infrastructure.security.JwtService;
+import com.documind.infrastructure.storage.StorageProperties;
 import com.documind.repository.DepartmentRepository;
 import com.documind.repository.RefreshTokenRepository;
 import com.documind.repository.UserRepository;
@@ -19,6 +21,7 @@ import com.documind.service.auth.TokenBlacklistService;
 import jakarta.persistence.criteria.Predicate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -34,6 +37,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -57,6 +61,7 @@ public class AdminUserService {
     private static final int MAX_EMAIL_LENGTH = 255;
     private static final int MAX_EMAIL_LOCAL_LENGTH = 64;
     private static final int MAX_FULL_NAME_LENGTH = 150;
+    private static final Duration DEFAULT_PREVIEW_EXPIRY = Duration.ofMinutes(15);
 
     private final UserRepository userRepository;
     private final DepartmentRepository departmentRepository;
@@ -65,6 +70,7 @@ public class AdminUserService {
     private final PasswordEncoder passwordEncoder;
     private final TokenBlacklistService tokenBlacklistService;
     private final JwtService jwtService;
+    private final Duration previewExpiry;
     private final Clock clock;
 
     @Autowired
@@ -75,7 +81,8 @@ public class AdminUserService {
         @Lazy PlatformTransactionManager transactionManager,
         PasswordEncoder passwordEncoder,
         TokenBlacklistService tokenBlacklistService,
-        JwtService jwtService
+        JwtService jwtService,
+        ObjectProvider<StorageProperties> storagePropertiesProvider
     ) {
         this(
             userRepository,
@@ -85,6 +92,7 @@ public class AdminUserService {
             passwordEncoder,
             tokenBlacklistService,
             jwtService,
+            resolvePreviewExpiry(storagePropertiesProvider != null ? storagePropertiesProvider.getIfAvailable() : null),
             Clock.systemUTC()
         );
     }
@@ -99,6 +107,30 @@ public class AdminUserService {
         JwtService jwtService,
         Clock clock
     ) {
+        this(
+            userRepository,
+            departmentRepository,
+            refreshTokenRepository,
+            transactionManager,
+            passwordEncoder,
+            tokenBlacklistService,
+            jwtService,
+            DEFAULT_PREVIEW_EXPIRY,
+            clock
+        );
+    }
+
+    public AdminUserService(
+        UserRepository userRepository,
+        DepartmentRepository departmentRepository,
+        RefreshTokenRepository refreshTokenRepository,
+        PlatformTransactionManager transactionManager,
+        PasswordEncoder passwordEncoder,
+        TokenBlacklistService tokenBlacklistService,
+        JwtService jwtService,
+        Duration previewExpiry,
+        Clock clock
+    ) {
         this.userRepository = Objects.requireNonNull(userRepository, "userRepository must not be null");
         this.departmentRepository = Objects.requireNonNull(departmentRepository, "departmentRepository must not be null");
         this.refreshTokenRepository = Objects.requireNonNull(refreshTokenRepository, "refreshTokenRepository must not be null");
@@ -106,6 +138,9 @@ public class AdminUserService {
         this.passwordEncoder = Objects.requireNonNull(passwordEncoder, "passwordEncoder must not be null");
         this.tokenBlacklistService = Objects.requireNonNull(tokenBlacklistService, "tokenBlacklistService must not be null");
         this.jwtService = Objects.requireNonNull(jwtService, "jwtService must not be null");
+        this.previewExpiry = (previewExpiry != null && !previewExpiry.isZero() && !previewExpiry.isNegative())
+            ? previewExpiry
+            : DEFAULT_PREVIEW_EXPIRY;
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
     }
 
@@ -204,10 +239,16 @@ public class AdminUserService {
                 }
                 if (normalizedQuery != null) {
                     String lowerQuery = normalizedQuery.toLowerCase(Locale.ROOT);
-                    predicates.add(cb.or(
-                        cb.greaterThan(cb.locate(cb.lower(root.get("email")), lowerQuery), 0),
-                        cb.greaterThan(cb.locate(cb.lower(root.get("fullName")), lowerQuery), 0)
-                    ));
+                    String foldedQuery = VietnameseSearchNormalizer.normalizeForSearch(normalizedQuery);
+                    Predicate emailMatch = cb.greaterThan(cb.locate(cb.lower(root.get("email")), lowerQuery), 0);
+                    Predicate nameMatch = foldedQuery != null
+                        ? cb.like(
+                            VietnameseSearchNormalizer.accentFoldedExpression(cb, root.get("fullName")),
+                            "%" + VietnameseSearchNormalizer.escapeLikeLiteral(foldedQuery) + "%",
+                            '\\'
+                        )
+                        : cb.greaterThan(cb.locate(cb.lower(root.get("fullName")), lowerQuery), 0);
+                    predicates.add(cb.or(emailMatch, nameMatch));
                 }
                 return predicates.isEmpty() ? null : cb.and(predicates.toArray(Predicate[]::new));
             };
@@ -337,7 +378,7 @@ public class AdminUserService {
                 if (shouldRevokeSessions) {
                     refreshTokenRepository.revokeAllActiveByUserId(userId, nowUtc());
                     // Execute Redis revocation inside the transaction so transient Redis errors roll back DB cleanly
-                    tokenBlacklistService.revokeAllUserTokens(userId, jwtService.accessTokenTtl());
+                    tokenBlacklistService.revokeAllUserTokens(userId, effectiveRevocationTtl());
                 }
                 return new UserUpdateOutcome(AdminUserResponse.fromEntity(saved), shouldRevokeSessions);
             });
@@ -391,7 +432,7 @@ public class AdminUserService {
             userRepository.saveAndFlush(user);
             refreshTokenRepository.revokeAllActiveByUserId(userId, nowUtc());
             // Fail-closed: roll back password change if Redis revocation store is unavailable
-            tokenBlacklistService.revokeAllUserTokens(userId, jwtService.accessTokenTtl());
+            tokenBlacklistService.revokeAllUserTokens(userId, effectiveRevocationTtl());
             return null;
         });
 
@@ -404,6 +445,19 @@ public class AdminUserService {
 
     private OffsetDateTime nowUtc() {
         return OffsetDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
+    }
+
+    private Duration effectiveRevocationTtl() {
+        Duration accessTtl = jwtService.accessTokenTtl();
+        return accessTtl.compareTo(previewExpiry) >= 0 ? accessTtl : previewExpiry;
+    }
+
+    private static Duration resolvePreviewExpiry(StorageProperties storageProperties) {
+        if (storageProperties != null && storageProperties.presignedExpiry() != null
+            && !storageProperties.presignedExpiry().isZero() && !storageProperties.presignedExpiry().isNegative()) {
+            return storageProperties.presignedExpiry();
+        }
+        return DEFAULT_PREVIEW_EXPIRY;
     }
 
     private static String normalizeAndValidateEmail(String rawEmail) {

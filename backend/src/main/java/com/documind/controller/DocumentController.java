@@ -84,12 +84,13 @@ public class DocumentController {
         @RequestParam(name = "departmentId", required = false) UUID departmentId,
         @RequestParam(name = "status", required = false) DocumentStatus status,
         @RequestParam(name = "accessLevel", required = false) AccessLevel accessLevel,
+        @RequestParam(name = "q", required = false) String query,
         @RequestParam(name = "page", defaultValue = "0") int page,
         @RequestParam(name = "size", defaultValue = "20") int size,
         HttpServletRequest request
     ) {
         CallerContext caller = callerContextResolver.resolve(request);
-        return documentService.listDocuments(departmentId, status, accessLevel, page, size, caller);
+        return documentService.listDocuments(departmentId, status, accessLevel, query, page, size, caller);
     }
 
     @GetMapping("/{id}")

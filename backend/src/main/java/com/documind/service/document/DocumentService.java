@@ -368,6 +368,19 @@ public class DocumentService {
         int size,
         CallerContext caller
     ) {
+        return listDocuments(filterDepartmentId, status, accessLevel, null, page, size, caller);
+    }
+
+    @PreAuthorize("hasAnyRole('SYSTEM_ADMIN', 'DEPARTMENT_MANAGER', 'STANDARD_EMPLOYEE')")
+    public PageResponse<DocumentResponse> listDocuments(
+        UUID filterDepartmentId,
+        DocumentStatus status,
+        AccessLevel accessLevel,
+        String query,
+        int page,
+        int size,
+        CallerContext caller
+    ) {
         requireCaller(caller);
         requireCallerDepartment(caller);
         if (page < 0) {
@@ -386,6 +399,7 @@ public class DocumentService {
                 filterDepartmentId,
                 status,
                 accessLevel,
+                query,
                 pageable
             )
             .map(DocumentResponse::from);
@@ -467,8 +481,10 @@ public class DocumentService {
         Objects.requireNonNull(response, "HttpServletResponse must not be null");
 
         DocumentPreviewTokenService.VerifiedPreviewClaims claims = previewTokenService().verifyToken(rawToken, documentId);
-        if (claims.jwtAuthenticated()
-            && tokenBlacklistService().isTokenRevoked(claims.accessTokenJti(), claims.userId(), claims.issuedAt())) {
+        boolean revoked = claims.jwtAuthenticated() && (claims.sessionId() != null
+            ? tokenBlacklistService().isTokenRevoked(claims.accessTokenJti(), claims.sessionId(), claims.userId(), claims.issuedAt())
+            : tokenBlacklistService().isTokenRevoked(claims.accessTokenJti(), claims.userId(), claims.issuedAt()));
+        if (revoked) {
             log.warn(
                 "SECURITY_AUDIT action=DOC_PREVIEW_DOWNLOAD_DENIED reason=TOKEN_REVOKED actorUserId={} documentId={} version={}",
                 claims.userId(),

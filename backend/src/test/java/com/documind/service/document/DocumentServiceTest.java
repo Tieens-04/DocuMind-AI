@@ -603,7 +603,7 @@ class DocumentServiceTest {
             PageRequest.of(0, 10, Sort.by(Sort.Direction.DESC, "createdAt")),
             1L
         );
-        when(documentRepository.findAllVisible(any(), any(Role.class), any(), any(), any(), any(Pageable.class)))
+        when(documentRepository.findAllVisible(any(), any(Role.class), any(), any(), any(), any(), any(Pageable.class)))
             .thenReturn(pageResult);
 
         // 1. DEPARTMENT_MANAGER passing filterDepartmentId keeps Role.DEPARTMENT_MANAGER and callerDepartmentId=IT_DEPT_ID
@@ -618,6 +618,7 @@ class DocumentServiceTest {
             eq(HR_DEPT_ID),
             eq(DocumentStatus.PENDING),
             eq(AccessLevel.DEPARTMENT),
+            eq(null),
             eq(PageRequest.of(0, 10, Sort.by(Sort.Direction.DESC, "createdAt")))
         );
 
@@ -629,10 +630,11 @@ class DocumentServiceTest {
             eq(null),
             eq(DocumentStatus.COMPLETED),
             eq(null),
+            eq(null),
             eq(PageRequest.of(1, 100, Sort.by(Sort.Direction.DESC, "createdAt")))
         );
 
-        // 3. SYSTEM_ADMIN passes Role.SYSTEM_ADMIN
+        // 3. SYSTEM_ADMIN passes Role.SYSTEM_ADMIN and optional trimmed q filter
         documentService.listDocuments(null, null, null, 0, 20, sysAdmin);
         verify(documentRepository).findAllVisible(
             eq(IT_DEPT_ID),
@@ -640,7 +642,19 @@ class DocumentServiceTest {
             eq(null),
             eq(null),
             eq(null),
+            eq(null),
             eq(PageRequest.of(0, 20, Sort.by(Sort.Direction.DESC, "createdAt")))
+        );
+
+        documentService.listDocuments(null, null, null, "  policy  ", 0, 10, sysAdmin);
+        verify(documentRepository).findAllVisible(
+            eq(IT_DEPT_ID),
+            eq(Role.SYSTEM_ADMIN),
+            eq(null),
+            eq(null),
+            eq(null),
+            eq("  policy  "),
+            eq(PageRequest.of(0, 10, Sort.by(Sort.Direction.DESC, "createdAt")))
         );
     }
 
@@ -1545,6 +1559,22 @@ class DocumentServiceTest {
         String jwtPreviewToken = URI.create(jwtPreview.previewUrl()).getQuery().substring("token=".length());
         when(tokenBlacklistService.isTokenRevoked(eq("revoked-jti"), eq(HR_USER_ID), any(Instant.class))).thenReturn(true);
         assertThatThrownBy(() -> documentService.streamDocumentContent(DOC_ID, jwtPreviewToken, null, "127.0.0.1", new MockHttpServletResponse()))
+            .isInstanceOf(DocumentAccessDeniedException.class);
+
+        // Revoked session-scoped preview token (sid present) routes to 4-arg isTokenRevoked -> 403
+        UUID revokedSessionId = UUID.randomUUID();
+        CustomUserDetails sessionPrincipal = new CustomUserDetails(
+            HR_USER_ID, HR_DEPT_ID, "mgr@documind.ai", "HR Manager", Role.DEPARTMENT_MANAGER, "session-jti", Instant.now().plusSeconds(900), revokedSessionId
+        );
+        SecurityContextHolder.getContext().setAuthentication(
+            new UsernamePasswordAuthenticationToken(sessionPrincipal, null, sessionPrincipal.getAuthorities())
+        );
+        DocumentPreviewUrlResponse sessionPreview = documentService.getDocumentPreviewUrl(
+            DOC_ID, null, new CallerContext(HR_USER_ID, HR_DEPT_ID, Role.DEPARTMENT_MANAGER, "127.0.0.1")
+        );
+        String sessionPreviewToken = URI.create(sessionPreview.previewUrl()).getQuery().substring("token=".length());
+        when(tokenBlacklistService.isTokenRevoked(eq("session-jti"), eq(revokedSessionId), eq(HR_USER_ID), any(Instant.class))).thenReturn(true);
+        assertThatThrownBy(() -> documentService.streamDocumentContent(DOC_ID, sessionPreviewToken, null, "127.0.0.1", new MockHttpServletResponse()))
             .isInstanceOf(DocumentAccessDeniedException.class);
         SecurityContextHolder.clearContext();
 
