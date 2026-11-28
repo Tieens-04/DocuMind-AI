@@ -334,4 +334,89 @@ test.describe.serial('Milestone 3 Full-Stack E2E across Manager, Viewer, and Adm
 
     await logoutViaUi(page);
   });
+
+  test('Per-session sid revocation: logging out Context A kills A zombie preview URL while Context B stays 200 OK', async ({
+    browser,
+    request,
+  }) => {
+    const contextA = await browser.newContext();
+    const contextB = await browser.newContext();
+    const pageA = await contextA.newPage();
+    const pageB = await contextB.newPage();
+
+    try {
+      await loginViaUi(pageA, 'manager.hr@documind.ai', DEV_PASSWORD);
+      await loginViaUi(pageB, 'manager.hr@documind.ai', DEV_PASSWORD);
+
+      await pageA.getByRole('link', { name: 'Kho tài liệu' }).click();
+      await expect(pageA).toHaveURL(/\/documents$/);
+
+      const sidFilename = `e2e-sid-revocation-${RUN_TOKEN}.pdf`;
+      const sidPdfBuffer = buildTwoPagePdfBuffer(
+        [`DocuMind Session Isolation ${RUN_TOKEN}.`, `Confidential HR document for sid verification.`],
+        [`Page 2 ${RUN_TOKEN}.`],
+      );
+      await uploadPdfAndWaitForCompleted(pageA, sidFilename, sidPdfBuffer, createdDocumentIds);
+
+      await pageB.getByRole('link', { name: 'Kho tài liệu' }).click();
+      await expect(pageB).toHaveURL(/\/documents$/);
+      await expect(pageB.locator('tr', { hasText: sidFilename })).toBeVisible({ timeout: 15_000 });
+
+      const requestPreviewUrl = async (targetPage: Page): Promise<string> => {
+        const previewResPromise = targetPage.waitForResponse(
+          (res) => res.url().includes('/preview-url') && res.request().method() === 'GET',
+        );
+        const popupPromise = targetPage.waitForEvent('popup', { timeout: 3000 }).catch(() => null);
+        await targetPage.getByRole('button', { name: `Xem trước ${sidFilename}` }).click();
+        const previewRes = await previewResPromise;
+        expect(previewRes.status()).toBe(200);
+        const popup = await popupPromise;
+        if (popup) {
+          await popup.close().catch(() => {});
+        }
+        const payload = (await previewRes.json()) as { previewUrl: string };
+        return payload.previewUrl;
+      };
+
+      const previewUrlA = await requestPreviewUrl(pageA);
+      const previewUrlB = await requestPreviewUrl(pageB);
+
+      const previewABefore = await request.get(previewUrlA);
+      expect(previewABefore.status()).toBe(200);
+      const previewBBefore = await request.get(previewUrlB);
+      expect(previewBBefore.status()).toBe(200);
+
+      // Reload Context A to force real /api/v1/auth/refresh token rotation preserving sid, then log out A
+      const refreshAPromise = pageA.waitForResponse(
+        (res) => res.url().includes('/api/v1/auth/refresh') && res.request().method() === 'POST',
+      );
+      await pageA.reload();
+      const refreshARes = await refreshAPromise;
+      expect(refreshARes.status()).toBe(200);
+      await expect(pageA.locator('tr', { hasText: sidFilename })).toBeVisible({ timeout: 15_000 });
+
+      await logoutViaUi(pageA);
+
+      // Context A's earlier signed preview URL must fail immediately after Context A session logout
+      const previewAAfter = await request.get(previewUrlA);
+      expect([401, 403]).toContain(previewAAfter.status());
+
+      // Context B's session and signed preview URL stay completely unaffected
+      const refreshBPromise = pageB.waitForResponse(
+        (res) => res.url().includes('/api/v1/auth/refresh') && res.request().method() === 'POST',
+      );
+      await pageB.reload();
+      const refreshBRes = await refreshBPromise;
+      expect(refreshBRes.status()).toBe(200);
+      await expect(pageB.locator('tr', { hasText: sidFilename })).toBeVisible({ timeout: 15_000 });
+
+      const previewBAfter = await request.get(previewUrlB);
+      expect(previewBAfter.status()).toBe(200);
+
+      await logoutViaUi(pageB);
+    } finally {
+      await contextA.close();
+      await contextB.close();
+    }
+  });
 });

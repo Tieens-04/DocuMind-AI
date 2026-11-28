@@ -27,6 +27,8 @@ import { ApiError, formatApiErrorMessage } from '@/lib/types/problem';
 import { useAuth } from '@/providers/auth-provider';
 
 function mapHistoryMessage(message: ChatMessageResponse): ChatUiMessage {
+  const redacted =
+    message.role === 'ASSISTANT' && message.content === REDACTED_ASSISTANT_CONTENT;
   return {
     id: message.id,
     role: message.role,
@@ -34,8 +36,8 @@ function mapHistoryMessage(message: ChatMessageResponse): ChatUiMessage {
     rewrittenQuery: message.rewrittenQuery,
     citations: message.citations,
     abstained: message.abstained,
-    redacted:
-      message.role === 'ASSISTANT' && message.content === REDACTED_ASSISTANT_CONTENT,
+    redacted,
+    cacheTier: redacted ? 'NONE' : (message.cacheTier ?? 'NONE'),
     promptTokens: message.promptTokens,
     completionTokens: message.completionTokens,
     totalTokens: message.promptTokens + message.completionTokens,

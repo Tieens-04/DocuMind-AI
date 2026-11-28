@@ -303,6 +303,7 @@ describe('ChatPage workspace integration', () => {
                 },
               ],
               abstained: false,
+              cacheTier: 'L2',
               promptTokens: 150,
               completionTokens: 45,
               latencyMs: 55,
@@ -317,6 +318,7 @@ describe('ChatPage workspace integration', () => {
               rewrittenQuery: null,
               citations: [],
               abstained: true,
+              cacheTier: 'NONE',
               promptTokens: 50,
               completionTokens: 12,
               latencyMs: 320,
@@ -331,6 +333,7 @@ describe('ChatPage workspace integration', () => {
               rewrittenQuery: null,
               citations: [],
               abstained: false,
+              cacheTier: 'L1',
               promptTokens: 100,
               completionTokens: 20,
               latencyMs: 250,
@@ -365,6 +368,8 @@ describe('ChatPage workspace integration', () => {
     expect(screen.getByText('Ngoài phạm vi tài liệu nội bộ')).toBeInTheDocument();
     expect(screen.getByText(SAFE_REFUSAL_MESSAGE)).toBeInTheDocument();
     expect(screen.getByText(REDACTED_ASSISTANT_CONTENT)).toBeInTheDocument();
+    expect(screen.getByText('Semantic L2 · 55ms')).toBeInTheDocument();
+    expect(screen.queryByText(/Redis L1/)).not.toBeInTheDocument();
     expect(screen.getByText('195 tokens')).toBeInTheDocument();
   });
 
