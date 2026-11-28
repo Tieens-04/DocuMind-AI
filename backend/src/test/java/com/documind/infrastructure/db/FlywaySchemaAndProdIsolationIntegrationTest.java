@@ -39,7 +39,7 @@ class FlywaySchemaAndProdIsolationIntegrationTest {
         List<String> versions = jdbcTemplate.queryForList(
             "SELECT version FROM flyway_schema_history WHERE success = true ORDER BY installed_rank",
             String.class);
-        assertThat(versions).containsExactly("1", "2", "3", "4", "5", "6", "7");
+        assertThat(versions).containsExactly("1", "2", "3", "4", "5", "6", "7", "8");
 
         List<String> tables = jdbcTemplate.queryForList(
             "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'",
@@ -162,7 +162,7 @@ class FlywaySchemaAndProdIsolationIntegrationTest {
         List<String> prodVersions = jdbcTemplate.queryForList(
             "SELECT version FROM prod_verify.flyway_schema_history WHERE success = true AND version <> '0' ORDER BY installed_rank",
             String.class);
-        assertThat(prodVersions).containsExactly("1", "2", "4", "5", "6", "7");
+        assertThat(prodVersions).containsExactly("1", "2", "4", "5", "6", "7", "8");
 
         Integer prodUsers = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM prod_verify.users", Integer.class);
         assertThat(prodUsers).isZero();

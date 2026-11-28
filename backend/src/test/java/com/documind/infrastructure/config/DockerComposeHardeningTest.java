@@ -81,7 +81,13 @@ class DockerComposeHardeningTest {
         String compose = Files.readString(resolveRepoPath("docker-compose.yml"), StandardCharsets.UTF_8);
         assertThat(compose)
             .contains("stop_grace_period: 35s")
-            .contains("\"-O\", \"/dev/null\"");
+            .contains("\"-O\", \"/dev/null\"")
+            .contains("--maxmemory-policy")
+            .contains("noeviction")
+            .contains("192mb")
+            .contains("NEXT_PUBLIC_DEMO_ACCOUNTS:-false")
+            .contains("SERVER_FORWARD_HEADERS_STRATEGY: ${SERVER_FORWARD_HEADERS_STRATEGY:-none}")
+            .contains("RAG_CACHE_MAX_L1_ENTRIES: ${RAG_CACHE_MAX_L1_ENTRIES:-2000}");
 
         List<String> backendDockerignore = Files.readAllLines(
             resolveRepoPath("backend/.dockerignore"),

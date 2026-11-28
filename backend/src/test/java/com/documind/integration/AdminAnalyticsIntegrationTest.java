@@ -1,17 +1,21 @@
 package com.documind.integration;
 
+import com.documind.controller.dto.DocumentResponse;
 import com.documind.controller.dto.PageResponse;
 import com.documind.controller.dto.admin.AdminAnalyticsSummaryResponse;
 import com.documind.controller.dto.admin.AdminAuditLogItemResponse;
 import com.documind.controller.dto.admin.AdminDailyTrendsResponse;
 import com.documind.controller.dto.admin.AdminDepartmentTokenUsageReportResponse;
+import com.documind.controller.dto.admin.AdminUserResponse;
 import com.documind.domain.enums.AuditActionType;
+import com.documind.service.maintenance.StorageHousekeepingScheduler;
 import com.documind.support.AbstractIntegrationTest;
 import com.documind.support.MinioTestcontainersConfig;
 import com.documind.support.PostgresTestcontainersConfig;
 import com.documind.support.RedisTestcontainersConfig;
 import com.documind.support.Week2SseTestClient;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -28,8 +32,11 @@ import org.springframework.test.context.ActiveProfiles;
 import software.amazon.awssdk.services.s3.S3Client;
 
 import java.math.BigDecimal;
+import java.net.URLEncoder;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
+import java.text.Normalizer;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -90,6 +97,9 @@ class AdminAnalyticsIntegrationTest {
 
     @Autowired
     private com.documind.infrastructure.storage.StorageProperties storageProperties;
+
+    @Autowired
+    private StorageHousekeepingScheduler storageHousekeepingScheduler;
 
     private Week2SseTestClient client;
 
@@ -309,6 +319,205 @@ class AdminAnalyticsIntegrationTest {
             .isEqualTo(400);
         assertThat(client.sendJson(port, "GET", "/api/v1/admin/analytics/audit-logs?statusCode=999", null, adminJwt).statusCode())
             .isEqualTo(400);
+    }
+
+    @Test
+    void supportsVietnameseAccentInsensitiveSearchActuatorHealthRolesAndHousekeepingCleanup() throws Exception {
+        String adminJwt = client.login(port, Week2SseTestClient.ADMIN_EMAIL, Week2SseTestClient.SEED_DEV_PASSWORD).accessToken();
+        String viewerJwt = client.login(port, Week2SseTestClient.HR_EMPLOYEE_EMAIL, Week2SseTestClient.SEED_DEV_PASSWORD).accessToken();
+
+        // 1. Vietnamese accent-insensitive document search with NFC/NFD parity and RBAC isolation
+        UUID publicDocId = UUID.randomUUID();
+        UUID secretItDocId = UUID.randomUUID();
+        jdbcTemplate.update(
+            """
+            INSERT INTO documents (
+                id, department_id, uploaded_by, original_name, storage_key,
+                file_extension, mime_type, file_size_bytes, file_hash,
+                access_level, status, current_version, chunk_count
+            ) VALUES (?, ?, ?, ?, ?, 'pdf', 'application/pdf', 1024, ?, 'PUBLIC', 'COMPLETED', 1, 2)
+            """,
+            publicDocId,
+            IT_DEPT_ID,
+            ADMIN_USER_ID,
+            "Chính sách nghỉ phép ĐẶC BIỆT.pdf",
+            "it/" + publicDocId + ".pdf",
+            "hash-public-" + publicDocId
+        );
+        jdbcTemplate.update(
+            """
+            INSERT INTO documents (
+                id, department_id, uploaded_by, original_name, storage_key,
+                file_extension, mime_type, file_size_bytes, file_hash,
+                access_level, status, current_version, chunk_count
+            ) VALUES (?, ?, ?, ?, ?, 'pdf', 'application/pdf', 1024, ?, 'CONFIDENTIAL', 'COMPLETED', 1, 2)
+            """,
+            secretItDocId,
+            IT_DEPT_ID,
+            ADMIN_USER_ID,
+            "Chính sách lương nội bộ IT.pdf",
+            "it/" + secretItDocId + ".pdf",
+            "hash-secret-" + secretItDocId
+        );
+
+        HttpResponse<String> docFoldedResp = client.sendJson(
+            port,
+            "GET",
+            "/api/v1/documents?q=" + URLEncoder.encode("chinh sach nghi phep", StandardCharsets.UTF_8),
+            null,
+            viewerJwt
+        );
+        assertThat(docFoldedResp.statusCode()).isEqualTo(200);
+        PageResponse<DocumentResponse> docFoldedPage = objectMapper.readValue(docFoldedResp.body(), new TypeReference<>() {});
+        assertThat(docFoldedPage.items()).extracting(DocumentResponse::id).containsExactly(publicDocId);
+
+        HttpResponse<String> docUpperFoldedResp = client.sendJson(
+            port,
+            "GET",
+            "/api/v1/documents?q=" + URLEncoder.encode("dac biet", StandardCharsets.UTF_8),
+            null,
+            viewerJwt
+        );
+        assertThat(docUpperFoldedResp.statusCode()).isEqualTo(200);
+        PageResponse<DocumentResponse> docUpperFoldedPage = objectMapper.readValue(docUpperFoldedResp.body(), new TypeReference<>() {});
+        assertThat(docUpperFoldedPage.items()).extracting(DocumentResponse::id).containsExactly(publicDocId);
+
+        String nfdQuery = Normalizer.normalize("Chính sách", Normalizer.Form.NFD);
+        HttpResponse<String> docNfdResp = client.sendJson(
+            port,
+            "GET",
+            "/api/v1/documents?q=" + URLEncoder.encode(nfdQuery, StandardCharsets.UTF_8),
+            null,
+            viewerJwt
+        );
+        assertThat(docNfdResp.statusCode()).isEqualTo(200);
+        PageResponse<DocumentResponse> docNfdPage = objectMapper.readValue(docNfdResp.body(), new TypeReference<>() {});
+        assertThat(docNfdPage.items()).extracting(DocumentResponse::id).contains(publicDocId).doesNotContain(secretItDocId);
+
+        // 2. Vietnamese accent-insensitive user search for Admin Users & Analytics dropdown
+        UUID vnUserId = UUID.randomUUID();
+        jdbcTemplate.update(
+            """
+            INSERT INTO users (id, department_id, email, password_hash, full_name, role, is_active)
+            VALUES (?, ?, ?, '$2a$10$dummyhashforsearchtest00000000000000000000000000000', ?, 'STANDARD_EMPLOYEE', TRUE)
+            """,
+            vnUserId,
+            HR_DEPT_ID,
+            "vn-search-" + vnUserId + "@documind.ai",
+            "Nguyễn Văn Kiểm Thử"
+        );
+        HttpResponse<String> userSearchResp = client.sendJson(
+            port,
+            "GET",
+            "/api/v1/admin/users?q=" + URLEncoder.encode("nguyen van kiem", StandardCharsets.UTF_8),
+            null,
+            adminJwt
+        );
+        assertThat(userSearchResp.statusCode()).isEqualTo(200);
+        PageResponse<AdminUserResponse> userSearchPage = objectMapper.readValue(userSearchResp.body(), new TypeReference<>() {});
+        assertThat(userSearchPage.items()).extracting(AdminUserResponse::id).containsExactly(vnUserId);
+
+        // 3. /actuator/health hides components from STANDARD_EMPLOYEE and exposes them to SYSTEM_ADMIN
+        HttpResponse<String> viewerHealth = client.sendJson(port, "GET", "/actuator/health", null, viewerJwt);
+        assertThat(viewerHealth.statusCode()).isEqualTo(200);
+        JsonNode viewerHealthJson = objectMapper.readTree(viewerHealth.body());
+        assertThat(viewerHealthJson.path("status").asText()).isEqualTo("UP");
+        assertThat(viewerHealthJson.has("components")).isFalse();
+
+        HttpResponse<String> adminHealth = client.sendJson(port, "GET", "/actuator/health", null, adminJwt);
+        assertThat(adminHealth.statusCode()).isEqualTo(200);
+        JsonNode adminHealthJson = objectMapper.readTree(adminHealth.body());
+        assertThat(adminHealthJson.path("status").asText()).isEqualTo("UP");
+        assertThat(adminHealthJson.has("components")).isTrue();
+
+        // 4. StorageHousekeepingScheduler purges expired refresh_tokens and expired/stale semantic_cache against real Postgres
+        UUID expiredTokenId = UUID.randomUUID();
+        UUID activeTokenId = UUID.randomUUID();
+        jdbcTemplate.update(
+            """
+            INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at, session_id)
+            VALUES (?, ?, ?, CURRENT_TIMESTAMP - INTERVAL '2 hours', ?)
+            """,
+            expiredTokenId,
+            ADMIN_USER_ID,
+            "expired-hash-" + expiredTokenId,
+            UUID.randomUUID()
+        );
+        jdbcTemplate.update(
+            """
+            INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at, session_id)
+            VALUES (?, ?, ?, CURRENT_TIMESTAMP + INTERVAL '1 day', ?)
+            """,
+            activeTokenId,
+            ADMIN_USER_ID,
+            "active-hash-" + activeTokenId,
+            UUID.randomUUID()
+        );
+
+        UUID expiredCacheId = UUID.randomUUID();
+        UUID staleDeptCacheId = UUID.randomUUID();
+        UUID freshCacheId = UUID.randomUUID();
+        Long currentHrVersion = jdbcTemplate.queryForObject(
+            "SELECT cache_version FROM departments WHERE id = ?",
+            Long.class,
+            HR_DEPT_ID
+        );
+        long hrVersion = currentHrVersion != null ? currentHrVersion : 1L;
+        jdbcTemplate.update(
+            """
+            INSERT INTO semantic_cache (
+                id, rbac_scope, scope_version, query_hash, query_text, query_embedding,
+                response_content, expires_at
+            ) VALUES (?, ?, ?, ?, 'expired query', ('[' || repeat('0.01,', 1023) || '0.01]')::public.vector(1024), 'old', CURRENT_TIMESTAMP - INTERVAL '1 minute')
+            """,
+            expiredCacheId,
+            "VIEWER:DEPT:" + HR_DEPT_ID,
+            hrVersion,
+            "qhash-exp-" + expiredCacheId
+        );
+        jdbcTemplate.update(
+            """
+            INSERT INTO semantic_cache (
+                id, rbac_scope, scope_version, query_hash, query_text, query_embedding,
+                response_content, expires_at
+            ) VALUES (?, ?, ?, ?, 'stale version query', ('[' || repeat('0.01,', 1023) || '0.01]')::public.vector(1024), 'stale', CURRENT_TIMESTAMP + INTERVAL '1 day')
+            """,
+            staleDeptCacheId,
+            "VIEWER:DEPT:" + HR_DEPT_ID,
+            Math.max(1L, hrVersion - 1L),
+            "qhash-stale-" + staleDeptCacheId
+        );
+        if (hrVersion <= 1L) {
+            jdbcTemplate.update("UPDATE departments SET cache_version = cache_version + 1 WHERE id = ?", HR_DEPT_ID);
+        }
+        Long updatedHrVersion = jdbcTemplate.queryForObject(
+            "SELECT cache_version FROM departments WHERE id = ?",
+            Long.class,
+            HR_DEPT_ID
+        );
+        jdbcTemplate.update(
+            """
+            INSERT INTO semantic_cache (
+                id, rbac_scope, scope_version, query_hash, query_text, query_embedding,
+                response_content, expires_at
+            ) VALUES (?, ?, ?, ?, 'fresh query', ('[' || repeat('0.01,', 1023) || '0.01]')::public.vector(1024), 'fresh', CURRENT_TIMESTAMP + INTERVAL '1 day')
+            """,
+            freshCacheId,
+            "VIEWER:DEPT:" + HR_DEPT_ID,
+            updatedHrVersion != null ? updatedHrVersion : 2L,
+            "qhash-fresh-" + freshCacheId
+        );
+
+        StorageHousekeepingScheduler.HousekeepingStats stats = storageHousekeepingScheduler.runCleanupPass();
+        assertThat(stats.deletedRefreshTokens()).isGreaterThanOrEqualTo(1);
+        assertThat(stats.deletedExpiredSemanticCache()).isGreaterThanOrEqualTo(1);
+        assertThat(stats.deletedStaleSemanticCache()).isGreaterThanOrEqualTo(1);
+
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM refresh_tokens WHERE id = ?", Integer.class, expiredTokenId)).isZero();
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM refresh_tokens WHERE id = ?", Integer.class, activeTokenId)).isEqualTo(1);
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM semantic_cache WHERE id = ?", Integer.class, expiredCacheId)).isZero();
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM semantic_cache WHERE id = ?", Integer.class, staleDeptCacheId)).isZero();
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM semantic_cache WHERE id = ?", Integer.class, freshCacheId)).isEqualTo(1);
     }
 
     private void insertAudit(
