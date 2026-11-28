@@ -327,4 +327,45 @@ describe('AdminAnalyticsPage', () => {
       );
     });
   });
+
+  it('includes full backend HTTP status options and supports debounced server-side user search', async () => {
+    const user = userEvent.setup();
+    render(<AdminAnalyticsPage />);
+    await screen.findByTestId('kpi-total-queries');
+
+    const statusSelect = screen.getByLabelText('Lọc theo mã HTTP');
+    for (const code of ['202', '204', '404', '499', '502', '504']) {
+      expect(within(statusSelect).getByRole('option', { name: `HTTP ${code}` })).toBeInTheDocument();
+    }
+
+    const userSearchInput = screen.getByLabelText('Tìm người dùng để lọc');
+    await user.type(userSearchInput, 'manager');
+
+    await waitFor(() => {
+      expect(mockedAdminApi.listAdminUsers).toHaveBeenCalledWith(
+        { q: 'manager', page: 0, size: 50 },
+        expect.any(AbortSignal),
+      );
+    });
+  });
+
+  it('keeps initial user option size=100 under React.StrictMode without firing size=50 overwrite', async () => {
+    render(
+      <React.StrictMode>
+        <AdminAnalyticsPage />
+      </React.StrictMode>,
+    );
+    await screen.findByTestId('kpi-total-queries');
+
+    await waitFor(() => {
+      expect(mockedAdminApi.listAdminUsers).toHaveBeenCalledWith(
+        { q: undefined, page: 0, size: 100 },
+        expect.any(AbortSignal),
+      );
+    });
+    expect(mockedAdminApi.listAdminUsers).not.toHaveBeenCalledWith(
+      expect.objectContaining({ size: 50 }),
+      expect.anything(),
+    );
+  });
 });

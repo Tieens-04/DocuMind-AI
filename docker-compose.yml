@@ -44,7 +44,7 @@ services:
       - "--maxmemory"
       - "192mb"
       - "--maxmemory-policy"
-      - "allkeys-lru"
+      - "noeviction"
     volumes:
       - documind_redisdata:/data
     mem_limit: 256m
@@ -97,6 +97,7 @@ services:
     environment:
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
       SERVER_PORT: 8080
+      SERVER_FORWARD_HEADERS_STRATEGY: ${SERVER_FORWARD_HEADERS_STRATEGY:-none}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:${FRONTEND_PORT:-3002},http://127.0.0.1:${FRONTEND_PORT:-3002}}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
@@ -106,7 +107,6 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: 6379
       MINIO_ENDPOINT: http://minio:9000
-      MINIO_PUBLIC_ENDPOINT: ${MINIO_PUBLIC_ENDPOINT:-http://localhost:${MINIO_API_PORT:-9000}}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:${SERVER_PORT:-8081}}
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-documind_minio}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-documind_minio_secret}
@@ -123,6 +123,8 @@ services:
       RAG_CACHE_L2_TTL: ${RAG_CACHE_L2_TTL:-24h}
       RAG_CACHE_SEMANTIC_THRESHOLD: ${RAG_CACHE_SEMANTIC_THRESHOLD:-0.94}
       RAG_CACHE_VERSION_TTL: ${RAG_CACHE_VERSION_TTL:-24h}
+      RAG_CACHE_MAX_L1_ENTRY_BYTES: ${RAG_CACHE_MAX_L1_ENTRY_BYTES:-32768}
+      RAG_CACHE_MAX_L1_ENTRIES: ${RAG_CACHE_MAX_L1_ENTRIES:-2000}
       RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
       RATE_LIMIT_EXPIRATION_BUFFER: ${RATE_LIMIT_EXPIRATION_BUFFER:-10s}
       RATE_LIMIT_CHAT_PERIOD: ${RATE_LIMIT_CHAT_PERIOD:-1m}
@@ -132,6 +134,9 @@ services:
       RATE_LIMIT_UPLOAD_PERIOD: ${RATE_LIMIT_UPLOAD_PERIOD:-1m}
       RATE_LIMIT_UPLOAD_MANAGER: ${RATE_LIMIT_UPLOAD_MANAGER:-5}
       RATE_LIMIT_UPLOAD_ADMIN: ${RATE_LIMIT_UPLOAD_ADMIN:-10}
+      RATE_LIMIT_LOGIN_PERIOD: ${RATE_LIMIT_LOGIN_PERIOD:-1m}
+      RATE_LIMIT_LOGIN_IP_EMAIL_LIMIT: ${RATE_LIMIT_LOGIN_IP_EMAIL_LIMIT:-10}
+      RATE_LIMIT_LOGIN_IP_LIMIT: ${RATE_LIMIT_LOGIN_IP_LIMIT:-60}
       GROQ_BASE_URL: ${GROQ_BASE_URL:-https://api.groq.com/openai}
       GROQ_API_KEY: ${GROQ_API_KEY:-unconfigured-api-key}
       GROQ_CHAT_MODEL: ${GROQ_CHAT_MODEL:-openai/gpt-oss-120b}
@@ -143,6 +148,9 @@ services:
       JWT_ISSUER: ${JWT_ISSUER:-documind-ai}
       JWT_ACCESS_TOKEN_TTL: ${JWT_ACCESS_TOKEN_TTL:-15m}
       JWT_REFRESH_TOKEN_TTL: ${JWT_REFRESH_TOKEN_TTL:-7d}
+      HOUSEKEEPING_ENABLED: ${HOUSEKEEPING_ENABLED:-true}
+      HOUSEKEEPING_INITIAL_DELAY: ${HOUSEKEEPING_INITIAL_DELAY:-PT2M}
+      HOUSEKEEPING_INTERVAL: ${HOUSEKEEPING_INTERVAL:-PT30M}
     mem_limit: 1280m
     stop_grace_period: 35s
     healthcheck:
@@ -158,7 +166,7 @@ services:
       dockerfile: Dockerfile
       args:
         NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:${SERVER_PORT:-8081}}
-        NEXT_PUBLIC_DEMO_ACCOUNTS: ${NEXT_PUBLIC_DEMO_ACCOUNTS:-true}
+        NEXT_PUBLIC_DEMO_ACCOUNTS: ${NEXT_PUBLIC_DEMO_ACCOUNTS:-false}
     container_name: documind-frontend
     restart: unless-stopped
     ports:

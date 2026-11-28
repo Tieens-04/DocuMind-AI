@@ -36,6 +36,8 @@ public record RagProperties(
     public static final Duration DEFAULT_CACHE_L2_TTL = Duration.ofHours(24);
     public static final double DEFAULT_CACHE_SEMANTIC_THRESHOLD = 0.94d;
     public static final Duration DEFAULT_CACHE_VERSION_TTL = Duration.ofHours(24);
+    public static final int DEFAULT_CACHE_MAX_L1_ENTRY_BYTES = 32_768;
+    public static final int DEFAULT_CACHE_MAX_L1_ENTRIES = 2_000;
 
     @ConstructorBinding
     public RagProperties {
@@ -181,13 +183,19 @@ public record RagProperties(
         @DefaultValue("30m") Duration l1Ttl,
         @DefaultValue("24h") Duration l2Ttl,
         @DefaultValue("0.94") double semanticSimilarityThreshold,
-        @DefaultValue("24h") Duration versionTtl
+        @DefaultValue("24h") Duration versionTtl,
+        @DefaultValue("32768") int maxL1EntryBytes,
+        @DefaultValue("2000") int maxL1Entries
     ) {
 
         private static final Duration MIN_TTL = Duration.ofSeconds(1);
         private static final Duration MAX_L1_TTL = Duration.ofDays(7);
         private static final Duration MAX_L2_TTL = Duration.ofDays(30);
         private static final Duration MAX_VERSION_TTL = Duration.ofDays(30);
+        private static final int MIN_L1_ENTRY_BYTES = 1024;
+        private static final int MAX_L1_ENTRY_BYTES = 1_048_576;
+        private static final int MIN_L1_ENTRIES = 1;
+        private static final int MAX_L1_ENTRIES = 100_000;
 
         @ConstructorBinding
         public CacheProperties {
@@ -213,6 +221,34 @@ public record RagProperties(
                     "cache.versionTtl must be between " + MIN_TTL + " and " + MAX_VERSION_TTL
                 );
             }
+            if (maxL1EntryBytes < MIN_L1_ENTRY_BYTES || maxL1EntryBytes > MAX_L1_ENTRY_BYTES) {
+                throw new IllegalArgumentException(
+                    "cache.maxL1EntryBytes must be between " + MIN_L1_ENTRY_BYTES + " and " + MAX_L1_ENTRY_BYTES
+                );
+            }
+            if (maxL1Entries < MIN_L1_ENTRIES || maxL1Entries > MAX_L1_ENTRIES) {
+                throw new IllegalArgumentException(
+                    "cache.maxL1Entries must be between " + MIN_L1_ENTRIES + " and " + MAX_L1_ENTRIES
+                );
+            }
+        }
+
+        public CacheProperties(
+            boolean enabled,
+            Duration l1Ttl,
+            Duration l2Ttl,
+            double semanticSimilarityThreshold,
+            Duration versionTtl
+        ) {
+            this(
+                enabled,
+                l1Ttl,
+                l2Ttl,
+                semanticSimilarityThreshold,
+                versionTtl,
+                DEFAULT_CACHE_MAX_L1_ENTRY_BYTES,
+                DEFAULT_CACHE_MAX_L1_ENTRIES
+            );
         }
 
         public static CacheProperties defaults() {
@@ -221,7 +257,9 @@ public record RagProperties(
                 DEFAULT_CACHE_L1_TTL,
                 DEFAULT_CACHE_L2_TTL,
                 DEFAULT_CACHE_SEMANTIC_THRESHOLD,
-                DEFAULT_CACHE_VERSION_TTL
+                DEFAULT_CACHE_VERSION_TTL,
+                DEFAULT_CACHE_MAX_L1_ENTRY_BYTES,
+                DEFAULT_CACHE_MAX_L1_ENTRIES
             );
         }
     }

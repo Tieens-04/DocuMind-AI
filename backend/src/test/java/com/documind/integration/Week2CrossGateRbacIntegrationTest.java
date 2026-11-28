@@ -734,9 +734,15 @@ class Week2CrossGateRbacIntegrationTest {
             assertThat(healthResp.statusCode()).isEqualTo(200);
             JsonNode health = objectMapper.readTree(healthResp.body());
             assertThat(health.path("status").asText()).isEqualTo("UP");
-            assertThat(health.path("components").path("db").path("status").asText()).isEqualTo("UP");
-            assertThat(health.path("components").path("redis").path("status").asText()).isEqualTo("UP");
-            assertThat(health.path("components").path("minio").path("status").asText()).isEqualTo("UP");
+            assertThat(health.has("components")).isFalse();
+
+            HttpResponse<String> authHealthResp = client.sendJson(port, "GET", "/actuator/health", null, jwtByEmail.get(ADMIN_EMAIL));
+            assertThat(authHealthResp.statusCode()).isEqualTo(200);
+            JsonNode authHealth = objectMapper.readTree(authHealthResp.body());
+            assertThat(authHealth.path("status").asText()).isEqualTo("UP");
+            assertThat(authHealth.path("components").path("db").path("status").asText()).isEqualTo("UP");
+            assertThat(authHealth.path("components").path("redis").path("status").asText()).isEqualTo("UP");
+            assertThat(authHealth.path("components").path("minio").path("status").asText()).isEqualTo("UP");
 
             HttpResponse<String> openApiResp = client.sendJson(port, "GET", "/v3/api-docs", null, null);
             assertThat(openApiResp.statusCode()).isEqualTo(200);

@@ -4,6 +4,7 @@ import com.documind.domain.entity.DocumentEntity;
 import com.documind.domain.enums.AccessLevel;
 import com.documind.domain.enums.DocumentStatus;
 import com.documind.domain.enums.Role;
+import com.documind.infrastructure.persistence.VietnameseSearchNormalizer;
 import jakarta.persistence.LockModeType;
 import jakarta.persistence.criteria.Predicate;
 import org.springframework.data.domain.Page;
@@ -20,6 +21,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -159,10 +161,31 @@ public interface DocumentRepository extends JpaRepository<DocumentEntity, UUID>,
         AccessLevel accessLevel,
         Pageable pageable
     ) {
+        return findAllVisible(
+            callerDepartmentId,
+            callerRole,
+            filterDepartmentId,
+            status,
+            accessLevel,
+            null,
+            pageable
+        );
+    }
+
+    default Page<DocumentEntity> findAllVisible(
+        UUID callerDepartmentId,
+        Role callerRole,
+        UUID filterDepartmentId,
+        DocumentStatus status,
+        AccessLevel accessLevel,
+        String queryText,
+        Pageable pageable
+    ) {
         Objects.requireNonNull(callerRole, "callerRole must not be null");
         if (callerRole != Role.SYSTEM_ADMIN) {
             Objects.requireNonNull(callerDepartmentId, "callerDepartmentId must not be null for non-admin query");
         }
+        String foldedQuery = VietnameseSearchNormalizer.normalizeForSearch(queryText);
         Specification<DocumentEntity> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
             switch (callerRole) {
@@ -189,6 +212,14 @@ public interface DocumentRepository extends JpaRepository<DocumentEntity, UUID>,
             }
             if (accessLevel != null) {
                 predicates.add(cb.equal(root.get("accessLevel"), accessLevel));
+            }
+            if (foldedQuery != null) {
+                String escaped = VietnameseSearchNormalizer.escapeLikeLiteral(foldedQuery);
+                predicates.add(cb.like(
+                    VietnameseSearchNormalizer.accentFoldedExpression(cb, root.get("originalName")),
+                    "%" + escaped + "%",
+                    '\\'
+                ));
             }
             return predicates.isEmpty() ? null : cb.and(predicates.toArray(Predicate[]::new));
         };

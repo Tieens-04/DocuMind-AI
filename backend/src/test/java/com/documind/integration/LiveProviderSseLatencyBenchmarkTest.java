@@ -9,6 +9,7 @@ import com.documind.domain.entity.DocumentEntity;
 import com.documind.domain.enums.AccessLevel;
 import com.documind.domain.enums.DocumentStatus;
 import com.documind.infrastructure.ai.AiModelConfig;
+import com.documind.infrastructure.ai.DeduplicatingEmbeddingModel;
 import com.documind.infrastructure.storage.MinioStorageService;
 import com.documind.infrastructure.storage.StorageProperties;
 import com.documind.repository.DepartmentRepository;
@@ -204,7 +205,7 @@ class LiveProviderSseLatencyBenchmarkTest {
 
     @Test
     void verifiesLiveTurn1AndTurn2SseLatencyThresholdsAgainstOllamaBgeM3AndLiveLlmProvider() throws Exception {
-        assertThat(embeddingModel).isInstanceOf(OllamaEmbeddingModel.class);
+        assertThat(DeduplicatingEmbeddingModel.unwrap(embeddingModel)).isInstanceOf(OllamaEmbeddingModel.class);
         String groqKey = environment.getProperty("GROQ_API_KEY", "");
         assertThat(groqKey)
             .as("Live GROQ_API_KEY must be configured in .env for -Dsmoke=true SSE benchmark")

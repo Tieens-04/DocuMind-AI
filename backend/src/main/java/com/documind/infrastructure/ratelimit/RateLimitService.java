@@ -9,6 +9,7 @@ import com.documind.service.document.CallerContext;
 import io.github.bucket4j.Bandwidth;
 import io.github.bucket4j.BucketConfiguration;
 import io.github.bucket4j.ConsumptionProbe;
+import io.github.bucket4j.EstimationProbe;
 import io.github.bucket4j.TimeoutException;
 import io.github.bucket4j.TokensInheritanceStrategy;
 import io.github.bucket4j.VerboseResult;
@@ -172,6 +173,153 @@ public class RateLimitService implements AutoCloseable {
                 retryAfterSeconds,
                 "Rate limit exceeded for " + operation.keySegment() + ". Retry after " + retryAfterSeconds + " seconds"
             );
+        }
+    }
+
+    /**
+     * Enforces dual-bucket distributed rate limiting on {@code POST /api/v1/auth/login} before BCrypt hashing:
+     * a tight per-(IP + email) bucket and a broader per-IP bucket to prevent brute-force and password spraying.
+     */
+    public void consumeLoginAttempt(String ipAddress, String normalizedEmail, String endpoint) {
+        if (!properties.enabled()) {
+            return;
+        }
+        long startedAtNanos = System.nanoTime();
+        RateLimitProperties.LoginLimits limits = properties.login();
+        Duration period = limits.period();
+        String safeIp = (ipAddress != null && !ipAddress.isBlank()) ? ipAddress.trim() : "unknown";
+        String safeEmail = (normalizedEmail != null && !normalizedEmail.isBlank())
+            ? normalizedEmail.trim().toLowerCase(java.util.Locale.ROOT)
+            : "unknown";
+
+        String ipEmailKey = buildLoginIpEmailBucketKey(safeIp, safeEmail);
+        String ipKey = buildLoginIpBucketKey(safeIp);
+
+        // Pre-check the per-IP bucket without allocating per-(IP, email) keys so an attacker
+        // already throttled at ipLimit cannot flood Redis with unbounded login:ip-email:* keys
+        // under maxmemory-policy noeviction.
+        EstimationProbe ipEstimate = estimateSingleBucket(ipKey, limits.ipLimit(), period);
+        if (!ipEstimate.canBeConsumed()) {
+            rejectLoginAttempt(ipEstimate.getNanosToWaitForRefill(), safeIp, endpoint, startedAtNanos);
+        }
+
+        // Consume ip+email before consuming ip so a single locked account on a shared office NAT
+        // does not drain the shared ipLimit quota for coworkers.
+        ConsumptionProbe ipEmailProbe = consumeSingleBucket(ipEmailKey, limits.ipEmailLimit(), period);
+        if (!ipEmailProbe.isConsumed()) {
+            rejectLoginAttempt(ipEmailProbe.getNanosToWaitForRefill(), safeIp, endpoint, startedAtNanos);
+        }
+
+        ConsumptionProbe ipProbe = consumeSingleBucket(ipKey, limits.ipLimit(), period);
+        if (!ipProbe.isConsumed()) {
+            rejectLoginAttempt(ipProbe.getNanosToWaitForRefill(), safeIp, endpoint, startedAtNanos);
+        }
+    }
+
+    private EstimationProbe estimateSingleBucket(String key, int limit, Duration period) {
+        BucketConfiguration desiredConfig = BucketConfiguration.builder()
+            .addLimit(Bandwidth.builder()
+                .capacity(limit)
+                .refillIntervally(limit, period)
+                .build())
+            .build();
+        ActiveLimiterState observedState = null;
+        try {
+            observedState = ensureState();
+            BucketProxy bucket = observedState.proxyManager().builder().build(key, () -> desiredConfig);
+            VerboseResult<EstimationProbe> verbose = bucket.asVerbose().estimateAbilityToConsume(1L);
+            EstimationProbe probe = verbose.getValue();
+            BucketConfiguration existingConfig = verbose.getConfiguration();
+            if (!matchesConfiguration(existingConfig, desiredConfig)) {
+                TokensInheritanceStrategy strategy = limit > extractCapacity(existingConfig)
+                    ? TokensInheritanceStrategy.ADDITIVE
+                    : TokensInheritanceStrategy.AS_IS;
+                try {
+                    bucket.replaceConfiguration(desiredConfig, strategy);
+                } catch (BucketNotFoundException ignored) {
+                    // Key expired right after read; re-estimation below recreates it with desiredConfig
+                }
+                probe = bucket.estimateAbilityToConsume(1L);
+            }
+            return probe;
+        } catch (RedisException | TimeoutException ex) {
+            evictBrokenConnectionIfSame(observedState);
+            throw new RateLimitStoreUnavailableException("Rate limiting store is temporarily unavailable", ex);
+        }
+    }
+
+    private ConsumptionProbe consumeSingleBucket(String key, int limit, Duration period) {
+        BucketConfiguration desiredConfig = BucketConfiguration.builder()
+            .addLimit(Bandwidth.builder()
+                .capacity(limit)
+                .refillIntervally(limit, period)
+                .build())
+            .build();
+        ActiveLimiterState observedState = null;
+        try {
+            observedState = ensureState();
+            BucketProxy bucket = observedState.proxyManager().builder().build(key, () -> desiredConfig);
+            VerboseResult<ConsumptionProbe> verbose = bucket.asVerbose().tryConsumeAndReturnRemaining(1L);
+            ConsumptionProbe probe = verbose.getValue();
+            BucketConfiguration existingConfig = verbose.getConfiguration();
+            if (!matchesConfiguration(existingConfig, desiredConfig)) {
+                probe = reconcileRoleChange(bucket, existingConfig, desiredConfig, limit, probe);
+            }
+            return probe;
+        } catch (RedisException | TimeoutException ex) {
+            evictBrokenConnectionIfSame(observedState);
+            throw new RateLimitStoreUnavailableException("Rate limiting store is temporarily unavailable", ex);
+        }
+    }
+
+    private void rejectLoginAttempt(long nanosToWaitForRefill, String safeIp, String endpoint, long startedAtNanos) {
+        long nanosToWait = Math.max(1L, nanosToWaitForRefill);
+        long retryAfterSeconds = Math.max(1L, (nanosToWait + NANOS_PER_SECOND - 1L) / NANOS_PER_SECOND);
+        AuditLogService auditLogService = auditLogServiceSupplier.get();
+        if (auditLogService != null) {
+            long latencyMs = Math.max(0L, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAtNanos));
+            String detail = "RATE_LIMIT:LOGIN"
+                + (endpoint != null && !endpoint.isBlank() ? ":" + endpoint : "");
+            auditLogService.recordRateLimitRejectionAsync(new AuditLogService.RateLimitAuditPayload(
+                null,
+                null,
+                detail,
+                latencyMs,
+                safeIp,
+                OffsetDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS)
+            ));
+        }
+        throw new RateLimitExceededException(
+            retryAfterSeconds,
+            "Too many login attempts. Retry after " + retryAfterSeconds + " seconds"
+        );
+    }
+
+    public static String buildLoginIpEmailBucketKey(String ipAddress, String normalizedEmail) {
+        String safeIp = (ipAddress != null && !ipAddress.isBlank()) ? ipAddress.trim() : "unknown";
+        String safeEmail = (normalizedEmail != null && !normalizedEmail.isBlank())
+            ? normalizedEmail.trim().toLowerCase(java.util.Locale.ROOT)
+            : "unknown";
+        return KEY_PREFIX + "login:ip-email:" + sha256Prefix(safeIp + "|" + safeEmail);
+    }
+
+    public static String buildLoginIpBucketKey(String ipAddress) {
+        String safeIp = (ipAddress != null && !ipAddress.isBlank()) ? ipAddress.trim() : "unknown";
+        return KEY_PREFIX + "login:ip:" + sha256Prefix(safeIp);
+    }
+
+    private static String sha256Prefix(String raw) {
+        try {
+            java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] hash = digest.digest(raw.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(32);
+            for (int i = 0; i < 16 && i < hash.length; i++) {
+                hex.append(Character.forDigit((hash[i] >> 4) & 0xF, 16));
+                hex.append(Character.forDigit(hash[i] & 0xF, 16));
+            }
+            return hex.toString();
+        } catch (java.security.NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 unavailable", ex);
         }
     }
 

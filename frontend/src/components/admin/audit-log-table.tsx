@@ -5,6 +5,7 @@ import { Eye, FilterX } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
 import {
   Table,
   TableBody,
@@ -37,19 +38,21 @@ interface AuditLogTableProps {
   filters: AuditLogFilterState;
   departments: AdminDepartmentResponse[];
   users: AdminUserResponse[];
+  userSearchQuery?: string;
+  onUserSearchQueryChange?: (query: string) => void;
   onFilterChange: (next: AuditLogFilterState) => void;
   onResetFilters: () => void;
   onPageChange: (nextPage: number) => void;
   onSelectLog: (item: AdminAuditLogItemResponse) => void;
 }
 
-const HTTP_STATUS_OPTIONS = [200, 401, 403, 429, 500];
+const HTTP_STATUS_OPTIONS = [200, 201, 202, 204, 400, 401, 403, 404, 409, 429, 499, 500, 502, 503, 504];
 
 function statusBadgeClass(code: number): string {
   if (code >= 200 && code < 300) {
     return 'bg-emerald-100 text-emerald-800 border-emerald-200';
   }
-  if (code === 429) {
+  if (code === 429 || code === 499) {
     return 'bg-amber-100 text-amber-800 border-amber-200';
   }
   return 'bg-rose-100 text-rose-800 border-rose-200';
@@ -61,6 +64,8 @@ export function AuditLogTable({
   filters,
   departments,
   users,
+  userSearchQuery = '',
+  onUserSearchQueryChange,
   onFilterChange,
   onResetFilters,
   onPageChange,
@@ -176,9 +181,20 @@ export function AuditLogTable({
             </select>
           </label>
 
-          <label className="flex flex-col gap-1 text-xs font-medium text-slate-600">
-            Người dùng
+          <div className="flex flex-col gap-1 text-xs font-medium text-slate-600">
+            <label htmlFor="audit-user-filter">Người dùng</label>
+            {onUserSearchQueryChange ? (
+              <Input
+                type="search"
+                aria-label="Tìm người dùng để lọc"
+                placeholder="Tìm email / tên..."
+                className="h-8 text-xs"
+                value={userSearchQuery}
+                onChange={(e) => onUserSearchQueryChange(e.target.value)}
+              />
+            ) : null}
             <select
+              id="audit-user-filter"
               aria-label="Lọc theo người dùng"
               className="h-9 rounded-md border border-input bg-background px-2.5 text-sm text-foreground"
               value={filters.userId}
@@ -194,7 +210,7 @@ export function AuditLogTable({
                 </option>
               ))}
             </select>
-          </label>
+          </div>
         </div>
       </CardHeader>
 

@@ -364,4 +364,34 @@ describe('CitationDrawer', () => {
       'http://localhost:8081/api/v1/documents/doc-docx/preview-url',
     );
   });
+
+  it('warns when document currentVersion drifted from citation docVersion and strips unsafe previewUrl schemes', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            documentId: 'doc-123',
+            originalName: 'chinh-sach-nghi-phep.pdf',
+            mimeType: 'application/pdf',
+            fileExtension: 'pdf',
+            currentVersion: 4,
+            pageNumber: 5,
+            previewUrl: 'javascript:alert(1)',
+            expiresAt: '2026-11-27T15:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      ),
+    );
+
+    render(<CitationDrawer citation={SAMPLE_CITATION} onClose={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('status')).toHaveTextContent(
+        'Tài liệu hiện đã được cập nhật lên phiên bản v4 (trích dẫn này thuộc v3)',
+      );
+    });
+    expect(screen.queryByRole('link', { name: /Mở tài liệu gốc/i })).not.toBeInTheDocument();
+  });
 });

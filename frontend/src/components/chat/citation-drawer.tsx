@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { ExternalLink, FileText, Loader2, RefreshCw } from 'lucide-react';
+import { AlertTriangle, ExternalLink, FileText, Loader2, RefreshCw } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -14,6 +14,7 @@ import {
 import { getDocumentPreviewUrl } from '@/lib/api/chat-stream';
 import type { CitationDto } from '@/lib/types/chat';
 import { ApiError, formatApiErrorMessage } from '@/lib/types/problem';
+import { sanitizePreviewUrl } from '@/lib/utils';
 
 interface CitationDrawerProps {
   citation: CitationDto | null;
@@ -25,6 +26,7 @@ interface PreviewState {
   status: 'idle' | 'loading' | 'loaded' | 'error';
   freshUrl: string | null;
   resolvedPage: number | null;
+  resolvedVersion: number | null;
   error: string | null;
   accessBlocked: boolean;
 }
@@ -34,6 +36,7 @@ const INITIAL_PREVIEW_STATE: PreviewState = {
   status: 'idle',
   freshUrl: null,
   resolvedPage: null,
+  resolvedVersion: null,
   error: null,
   accessBlocked: false,
 };
@@ -64,6 +67,7 @@ export function CitationDrawer({ citation, onClose }: CitationDrawerProps) {
       status: 'loading',
       freshUrl: null,
       resolvedPage: citation.pageNumber ?? null,
+      resolvedVersion: null,
       error: null,
       accessBlocked: false,
     });
@@ -78,6 +82,7 @@ export function CitationDrawer({ citation, onClose }: CitationDrawerProps) {
           status: 'loaded',
           freshUrl: res.previewUrl,
           resolvedPage: res.pageNumber,
+          resolvedVersion: res.currentVersion,
           error: null,
           accessBlocked: false,
         });
@@ -91,6 +96,7 @@ export function CitationDrawer({ citation, onClose }: CitationDrawerProps) {
           status: 'error',
           freshUrl: null,
           resolvedPage: citation.pageNumber ?? null,
+          resolvedVersion: null,
           error: formatApiErrorMessage(error),
           accessBlocked: isTerminalAccessError(error),
         });
@@ -111,8 +117,16 @@ export function CitationDrawer({ citation, onClose }: CitationDrawerProps) {
       ? previewState.resolvedPage
       : (citation?.pageNumber ?? null);
 
-  const effectiveUrl =
+  const resolvedVersion =
+    isCurrent && previewState.status === 'loaded' ? previewState.resolvedVersion : null;
+  const versionMismatch =
+    citation?.docVersion != null &&
+    resolvedVersion != null &&
+    resolvedVersion !== citation.docVersion;
+
+  const rawEffectiveUrl =
     loadingUrl || accessBlocked ? null : (freshUrl ?? citation?.presignedUrl ?? null);
+  const effectiveUrl = sanitizePreviewUrl(rawEffectiveUrl);
   const pageForLabel = resolvedPage ?? citation?.pageNumber ?? null;
   const similarityPct =
     citation && Number.isFinite(citation.similarityScore)
@@ -196,6 +210,19 @@ export function CitationDrawer({ citation, onClose }: CitationDrawerProps) {
                       <span>Thử làm mới liên kết</span>
                     </Button>
                   ) : null}
+                </div>
+              ) : null}
+
+              {versionMismatch ? (
+                <div
+                  role="status"
+                  className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900"
+                >
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+                  <p>
+                    Tài liệu hiện đã được cập nhật lên phiên bản v{resolvedVersion} (trích dẫn
+                    này thuộc v{citation.docVersion}). Số trang hoặc nội dung có thể đã thay đổi.
+                  </p>
                 </div>
               ) : null}
 

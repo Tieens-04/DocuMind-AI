@@ -137,7 +137,10 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         CustomUserDetails principal;
         try {
             AuthenticatedTokenClaims claims = jwtService.parseAndValidateAccessToken(token);
-            if (tokenBlacklistService.isTokenRevoked(claims.jti(), claims.userId(), claims.issuedAt())) {
+            boolean revoked = claims.sessionId() != null
+                ? tokenBlacklistService.isTokenRevoked(claims.jti(), claims.sessionId(), claims.userId(), claims.issuedAt())
+                : tokenBlacklistService.isTokenRevoked(claims.jti(), claims.userId(), claims.issuedAt());
+            if (revoked) {
                 throw new InvalidTokenException(
                     InvalidTokenException.CODE_TOKEN_REVOKED,
                     "Access token has been revoked"

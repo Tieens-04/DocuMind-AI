@@ -23,6 +23,8 @@ import org.springframework.ai.document.Document;
 import org.springframework.ai.vectorstore.SearchRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
@@ -73,7 +75,18 @@ class Week1FullLifecycleIntegrationTest extends AbstractIntegrationTest {
         stringRedisTemplate.opsForValue().set(redisKey, redisValue, Duration.ofMinutes(1));
         assertThat(stringRedisTemplate.opsForValue().get(redisKey)).isEqualTo(redisValue);
 
-        ResponseEntity<String> healthResponse = restTemplate.getForEntity("/actuator/health", String.class);
+        ResponseEntity<String> publicHealthResponse = restTemplate.getForEntity("/actuator/health", String.class);
+        assertThat(publicHealthResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
+        JsonNode publicRoot = objectMapper.readTree(publicHealthResponse.getBody());
+        assertThat(publicRoot.path("status").asText()).isEqualTo("UP");
+        assertThat(publicRoot.has("components")).isFalse();
+
+        ResponseEntity<String> healthResponse = restTemplate.exchange(
+            "/actuator/health",
+            HttpMethod.GET,
+            new HttpEntity<>(buildCallerHeaders(IT_DEPT_ID, "SYSTEM_ADMIN", ADMIN_USER_ID)),
+            String.class
+        );
         assertThat(healthResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
         JsonNode root = objectMapper.readTree(healthResponse.getBody());
         assertThat(root.path("status").asText()).isEqualTo("UP");

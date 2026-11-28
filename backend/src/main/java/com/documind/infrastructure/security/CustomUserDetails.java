@@ -25,6 +25,7 @@ public final class CustomUserDetails implements UserDetails {
     private final Role role;
     private final String tokenJti;
     private final Instant tokenExpiresAt;
+    private final UUID sessionId;
     private final List<GrantedAuthority> authorities;
 
     public CustomUserDetails(
@@ -36,6 +37,19 @@ public final class CustomUserDetails implements UserDetails {
         String tokenJti,
         Instant tokenExpiresAt
     ) {
+        this(userId, departmentId, email, fullName, role, tokenJti, tokenExpiresAt, null);
+    }
+
+    public CustomUserDetails(
+        UUID userId,
+        UUID departmentId,
+        String email,
+        String fullName,
+        Role role,
+        String tokenJti,
+        Instant tokenExpiresAt,
+        UUID sessionId
+    ) {
         this.userId = Objects.requireNonNull(userId, "userId must not be null");
         this.departmentId = Objects.requireNonNull(departmentId, "departmentId must not be null");
         this.email = Objects.requireNonNull(email, "email must not be null");
@@ -43,6 +57,7 @@ public final class CustomUserDetails implements UserDetails {
         this.role = Objects.requireNonNull(role, "role must not be null");
         this.tokenJti = tokenJti;
         this.tokenExpiresAt = tokenExpiresAt;
+        this.sessionId = sessionId;
         this.authorities = List.of(new SimpleGrantedAuthority("ROLE_" + role.name()));
     }
 
@@ -55,7 +70,8 @@ public final class CustomUserDetails implements UserDetails {
             claims.fullName(),
             claims.role(),
             claims.jti(),
-            claims.expiresAt()
+            claims.expiresAt(),
+            claims.sessionId()
         );
     }
 
@@ -92,6 +108,10 @@ public final class CustomUserDetails implements UserDetails {
 
     public Instant tokenExpiresAt() {
         return tokenExpiresAt;
+    }
+
+    public UUID sessionId() {
+        return sessionId;
     }
 
     @Override

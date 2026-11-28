@@ -28,37 +28,8 @@ import {
   type DocumentStatusResponse,
 } from '@/lib/types/documents';
 import { ApiError } from '@/lib/types/problem';
+import { sanitizePreviewUrl } from '@/lib/utils';
 import { useAuth } from '@/providers/auth-provider';
-
-function sanitizePreviewUrl(rawUrl: string): string | null {
-  const trimmed = rawUrl.trim();
-  if (!trimmed || /[\u0000-\u001F\u007F]/.test(trimmed) || trimmed.includes('\\')) {
-    return null;
-  }
-  if (trimmed.startsWith('/')) {
-    if (trimmed.startsWith('//')) {
-      return null;
-    }
-    try {
-      const parsed = new URL(trimmed, 'http://documind.local');
-      if (parsed.origin !== 'http://documind.local' || parsed.pathname.startsWith('//')) {
-        return null;
-      }
-      return `${parsed.pathname}${parsed.search}${parsed.hash}`;
-    } catch {
-      return null;
-    }
-  }
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      return parsed.toString();
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
 
 export default function DocumentsPage() {
   const { user } = useAuth();
@@ -72,6 +43,7 @@ export default function DocumentsPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<DocumentStatus | ''>('');
   const [accessLevelFilter, setAccessLevelFilter] = useState<AccessLevel | ''>('');
   const [departmentFilter, setDepartmentFilter] = useState('');
@@ -91,6 +63,7 @@ export default function DocumentsPage() {
   const listSeqRef = useRef(0);
   const mutationSeqRef = useRef(0);
   const documentsRef = useRef<DocumentResponse[]>([]);
+  const prevDebouncedSearchRef = useRef('');
 
   const updateDocuments = useCallback(
     (updater: (prev: DocumentResponse[]) => DocumentResponse[]): DocumentResponse[] => {
@@ -144,6 +117,20 @@ export default function DocumentsPage() {
     };
   }, []);
 
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    const timer = window.setTimeout(() => {
+      if (prevDebouncedSearchRef.current !== trimmed) {
+        prevDebouncedSearchRef.current = trimmed;
+        setDebouncedSearchQuery(trimmed);
+        setPage(0);
+      }
+    }, 250);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [searchQuery]);
+
   const loadDocuments = useCallback(async () => {
     listAbortRef.current?.abort();
     const controller = new AbortController();
@@ -161,6 +148,7 @@ export default function DocumentsPage() {
           status: statusFilter || undefined,
           accessLevel: accessLevelFilter || undefined,
           departmentId: isAdmin && departmentFilter ? departmentFilter : undefined,
+          q: debouncedSearchQuery || undefined,
         },
         controller.signal,
       );
@@ -183,7 +171,7 @@ export default function DocumentsPage() {
         setIsLoading(false);
       }
     }
-  }, [accessLevelFilter, departmentFilter, isAdmin, page, statusFilter, updateDocuments]);
+  }, [accessLevelFilter, debouncedSearchQuery, departmentFilter, isAdmin, page, statusFilter, updateDocuments]);
 
   useEffect(() => {
     void loadDocuments();
@@ -304,6 +292,7 @@ export default function DocumentsPage() {
               status: statusFilter || undefined,
               accessLevel: accessLevelFilter || undefined,
               departmentId: isAdmin && departmentFilter ? departmentFilter : undefined,
+              q: debouncedSearchQuery || undefined,
             },
             pollController.signal,
           );
@@ -347,6 +336,7 @@ export default function DocumentsPage() {
     };
   }, [
     accessLevelFilter,
+    debouncedSearchQuery,
     departmentFilter,
     inFlightKey,
     isAdmin,
@@ -367,9 +357,16 @@ export default function DocumentsPage() {
       if (isAdmin && departmentFilter && doc.departmentId !== departmentFilter) {
         return false;
       }
+      const normalizedServerQuery = normalizeVietnameseSearch(debouncedSearchQuery);
+      if (
+        normalizedServerQuery &&
+        !normalizeVietnameseSearch(doc.originalName).includes(normalizedServerQuery)
+      ) {
+        return false;
+      }
       return true;
     },
-    [accessLevelFilter, departmentFilter, isAdmin, statusFilter],
+    [accessLevelFilter, debouncedSearchQuery, departmentFilter, isAdmin, statusFilter],
   );
 
   const handleDocumentUploaded = useCallback(
@@ -500,7 +497,9 @@ export default function DocumentsPage() {
         loadError={loadError}
         pollingCount={inFlightCount}
         searchQuery={searchQuery}
-        onSearchQueryChange={setSearchQuery}
+        onSearchQueryChange={(val) => {
+          setSearchQuery(val);
+        }}
         statusFilter={statusFilter}
         onStatusFilterChange={(val) => {
           setStatusFilter(val);

@@ -168,6 +168,9 @@ export async function listDocuments(
   if (params.accessLevel) {
     searchParams.set('accessLevel', params.accessLevel);
   }
+  if (params.q && params.q.trim()) {
+    searchParams.set('q', params.q.trim());
+  }
   return apiFetch<PageResponse<DocumentResponse>>(
     `/api/v1/documents?${searchParams.toString()}`,
     { method: 'GET', signal },

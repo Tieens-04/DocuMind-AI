@@ -40,6 +40,7 @@ export interface ListDocumentsParams {
   departmentId?: string;
   status?: DocumentStatus;
   accessLevel?: AccessLevel;
+  q?: string;
   page?: number;
   size?: number;
 }

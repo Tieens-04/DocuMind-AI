@@ -1,6 +1,7 @@
 package com.documind.controller;
 
 import com.documind.controller.advice.GlobalExceptionHandler;
+import com.documind.controller.dto.DocumentPreviewUrlResponse;
 import com.documind.controller.dto.DocumentResponse;
 import com.documind.controller.dto.DocumentStatusResponse;
 import com.documind.controller.dto.PageResponse;
@@ -254,11 +255,25 @@ class DocumentCrudAndMinioStreamingIntegrationTest {
             });
 
         DocumentEntity persisted = documentRepository.findById(created.id()).orElseThrow();
-        URL presignedUrl = minioStorageService.generatePresignedGetUrl(persisted.getStorageKey(), persisted.getOriginalName());
+        try (var objectStream = minioStorageService.openStream(persisted.getStorageKey())) {
+            assertThat(objectStream.readAllBytes()).isEqualTo(markdownBytes);
+        }
+        HttpHeaders previewHeaders = new HttpHeaders();
+        previewHeaders.set("X-Department-Id", IT_DEPT_ID.toString());
+        previewHeaders.set("X-User-Role", "DEPARTMENT_MANAGER");
+        ResponseEntity<DocumentPreviewUrlResponse> previewResp = restTemplate.exchange(
+            "/api/v1/documents/{id}/preview-url",
+            HttpMethod.GET,
+            new HttpEntity<>(previewHeaders),
+            DocumentPreviewUrlResponse.class,
+            created.id()
+        );
+        assertThat(previewResp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        String previewUrl = Objects.requireNonNull(previewResp.getBody()).previewUrl();
         HttpResponse<byte[]> downloaded;
         try (HttpClient httpClient = StreamingMultipartTestSupport.newHttp11Client()) {
             downloaded = httpClient.send(
-                HttpRequest.newBuilder(presignedUrl.toURI()).GET().build(),
+                HttpRequest.newBuilder(URI.create(previewUrl)).GET().build(),
                 HttpResponse.BodyHandlers.ofByteArray()
             );
         }

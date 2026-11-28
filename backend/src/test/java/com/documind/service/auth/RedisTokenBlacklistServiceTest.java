@@ -182,4 +182,26 @@ class RedisTokenBlacklistServiceTest {
         assertThatThrownBy(() -> blacklistService.isTokenRevoked("jti-1", userId, FIXED_NOW))
             .isInstanceOf(AuthStateStoreUnavailableException.class);
     }
+
+    @Test
+    void revokesSessionFamilyAndChecksJtiSidAndUserCutoffInSingleMultiGet() {
+        UUID userId = UUID.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
+        UUID sessionId = UUID.fromString("33333333-3333-3333-3333-333333333333");
+        Duration ttl = Duration.ofMinutes(15);
+
+        blacklistService.revokeSession(sessionId, ttl);
+        verify(valueOperations).set("auth:revoke:sid:" + sessionId, "1", ttl);
+
+        List<String> keys = List.of(
+            "auth:blacklist:jti:jti-0",
+            "auth:revoke:sid:" + sessionId,
+            "auth:revoke-before:user:" + userId
+        );
+        when(valueOperations.multiGet(keys)).thenReturn(Arrays.asList(null, null, null));
+        assertThat(blacklistService.isTokenRevoked("jti-0", sessionId, userId, FIXED_NOW)).isFalse();
+
+        // Session family revoked -> blocks preview token from earlier rotated AT even when jti-0 wasn't blacklisted
+        when(valueOperations.multiGet(keys)).thenReturn(Arrays.asList(null, "1", null));
+        assertThat(blacklistService.isTokenRevoked("jti-0", sessionId, userId, FIXED_NOW)).isTrue();
+    }
 }

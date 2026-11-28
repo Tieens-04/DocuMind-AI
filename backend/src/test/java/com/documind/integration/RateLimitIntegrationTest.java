@@ -78,6 +78,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
@@ -815,6 +816,96 @@ class RateLimitIntegrationTest {
         assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM chat_sessions", Integer.class)).isEqualTo(sessionsBefore);
         assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM chat_messages", Integer.class)).isEqualTo(messagesBefore);
         assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM audit_logs", Integer.class)).isEqualTo(auditsBefore);
+    }
+
+    @Test
+    void enforcesLoginRateLimitsAudits429AndPreventsIpEmailRedisKeyFloodWhenIpLimitExhausted() throws Exception {
+        String targetEmail = "brute-target@documind.ai";
+        for (int i = 1; i <= 10; i++) {
+            HttpResponse<String> failedResp = client.sendJson(
+                port,
+                "POST",
+                "/api/v1/auth/login",
+                Map.of("email", targetEmail, "password", "WrongPass@2026!"),
+                null
+            );
+            assertThat(failedResp.statusCode())
+                .as("Login failure #%d below ipEmailLimit should still run auth and return 401", i)
+                .isEqualTo(401);
+        }
+
+        HttpResponse<String> blockedResp = client.sendJson(
+            port,
+            "POST",
+            "/api/v1/auth/login",
+            Map.of("email", targetEmail, "password", "WrongPass@2026!"),
+            null
+        );
+        assertThat(blockedResp.statusCode()).isEqualTo(429);
+        assertThat(Integer.parseInt(blockedResp.headers().firstValue(HttpHeaders.RETRY_AFTER).orElse("0")))
+            .isPositive();
+        JsonNode blockedProblem = objectMapper.readTree(blockedResp.body());
+        assertThat(blockedProblem.path("errorCode").asText()).isEqualTo("RATE_LIMIT_EXCEEDED");
+
+        // Rejecting brute-target@documind.ai must NOT exhaust the shared IP quota for another valid account
+        AuthTokenResponse otherAccountLogin = client.login(
+            port,
+            Week2SseTestClient.ADMIN_EMAIL,
+            Week2SseTestClient.SEED_DEV_PASSWORD
+        );
+        assertThat(otherAccountLogin.accessToken()).isNotBlank();
+
+        auditLogService.awaitPendingWrites(Duration.ofSeconds(5));
+        List<Map<String, Object>> loginRateAudits = jdbcTemplate.queryForList(
+            """
+            SELECT user_id, department_id, action_type, query_text, status_code
+            FROM audit_logs
+            WHERE action_type = 'RATE_LIMITED'
+              AND query_text LIKE 'RATE_LIMIT:LOGIN%'
+            """
+        );
+        assertThat(loginRateAudits).hasSize(1);
+        assertThat(loginRateAudits.getFirst().get("user_id")).isNull();
+        assertThat(loginRateAudits.getFirst().get("department_id")).isNull();
+        assertThat(loginRateAudits.getFirst().get("status_code")).isEqualTo(429);
+
+        // Verify that once ipLimit is exhausted, spraying random emails allocates ZERO new login:ip-email:* keys
+        RedisURI redisUri = RedisURI.builder()
+            .withHost(RedisTestcontainersConfig.sharedHost())
+            .withPort(RedisTestcontainersConfig.sharedMappedPort())
+            .withTimeout(Duration.ofMillis(500))
+            .build();
+        RateLimitProperties strictLoginProps = new RateLimitProperties(
+            true,
+            Duration.ofSeconds(5),
+            RateLimitProperties.ChatLimits.defaults(),
+            RateLimitProperties.UploadLimits.defaults(),
+            new RateLimitProperties.LoginLimits(Duration.ofSeconds(30), 2, 5)
+        );
+        RedisClient sprayClient = RedisClient.create();
+        try (RateLimitService loginLimiter = new RateLimitService(sprayClient, redisUri, auditLogService, strictLoginProps)) {
+            String attackerIp = "198.51.100.77";
+            loginLimiter.consumeLoginAttempt(attackerIp, "seed-a@x.com", "/api/v1/auth/login");
+            loginLimiter.consumeLoginAttempt(attackerIp, "seed-a@x.com", "/api/v1/auth/login");
+            loginLimiter.consumeLoginAttempt(attackerIp, "seed-b@x.com", "/api/v1/auth/login");
+            loginLimiter.consumeLoginAttempt(attackerIp, "seed-b@x.com", "/api/v1/auth/login");
+            loginLimiter.consumeLoginAttempt(attackerIp, "seed-c@x.com", "/api/v1/auth/login");
+
+            Set<String> keysAtIpLimit = stringRedisTemplate.keys(RateLimitService.KEY_PREFIX + "login:ip-email:*");
+            int baselineCount = keysAtIpLimit != null ? keysAtIpLimit.size() : 0;
+            assertThat(baselineCount).isGreaterThanOrEqualTo(3);
+
+            for (int i = 1; i <= 20; i++) {
+                String randomEmail = "spray-" + i + "@random-domain.example";
+                assertThatThrownBy(() -> loginLimiter.consumeLoginAttempt(attackerIp, randomEmail, "/api/v1/auth/login"))
+                    .isInstanceOf(RateLimitExceededException.class);
+            }
+
+            Set<String> keysAfterSpray = stringRedisTemplate.keys(RateLimitService.KEY_PREFIX + "login:ip-email:*");
+            assertThat(keysAfterSpray).containsExactlyInAnyOrderElementsOf(keysAtIpLimit);
+        } finally {
+            sprayClient.shutdown();
+        }
     }
 
     private void awaitChatAuditCount(int statusCode, int expectedCount, Duration timeout) throws InterruptedException {

@@ -47,7 +47,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-    properties = "documind.security.dev-caller-fallback.enabled=true"
+    properties = {
+        "documind.security.dev-caller-fallback.enabled=true",
+        "management.endpoint.health.show-details=always"
+    }
 )
 @ActiveProfiles("dev")
 @EnabledIfSystemProperty(named = "smoke", matches = "true")

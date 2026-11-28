@@ -73,6 +73,8 @@ export default function AdminAnalyticsPage() {
 
   const [departments, setDepartments] = useState<AdminDepartmentResponse[]>([]);
   const [users, setUsers] = useState<AdminUserResponse[]>([]);
+  const [userSearchQuery, setUserSearchQuery] = useState('');
+  const [debouncedUserSearch, setDebouncedUserSearch] = useState('');
 
   const [filters, setFilters] = useState<AuditLogFilterState>(INITIAL_FILTERS);
   const [auditPage, setAuditPage] = useState(0);
@@ -82,21 +84,46 @@ export default function AdminAnalyticsPage() {
   const [selectedLog, setSelectedLog] = useState<AdminAuditLogItemResponse | null>(null);
 
   useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedUserSearch(userSearchQuery.trim());
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [userSearchQuery]);
+
+  useEffect(() => {
     const controller = new AbortController();
-    Promise.allSettled([
-      listAdminDepartmentsPage({ page: 0, size: 100 }, controller.signal),
-      listAdminUsers({ page: 0, size: 100 }, controller.signal),
-    ]).then(([deptResult, userResult]) => {
-      if (controller.signal.aborted) return;
-      if (deptResult.status === 'fulfilled') {
-        setDepartments(deptResult.value.items);
-      }
-      if (userResult.status === 'fulfilled') {
-        setUsers(userResult.value.items);
-      }
-    });
+    void listAdminDepartmentsPage({ page: 0, size: 100 }, controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted) {
+          setDepartments(res.items);
+        }
+      })
+      .catch(() => {
+        // Keep department filter empty if lookup fails transiently
+      });
     return () => controller.abort();
   }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void listAdminUsers(
+      {
+        q: debouncedUserSearch || undefined,
+        page: 0,
+        size: debouncedUserSearch ? 50 : 100,
+      },
+      controller.signal,
+    )
+      .then((res) => {
+        if (!controller.signal.aborted) {
+          setUsers(res.items);
+        }
+      })
+      .catch(() => {
+        // Keep previously loaded user options on transient lookup error
+      });
+    return () => controller.abort();
+  }, [debouncedUserSearch]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -198,6 +225,7 @@ export default function AdminAnalyticsPage() {
 
   const handleResetFilters = useCallback(() => {
     setFilters(INITIAL_FILTERS);
+    setUserSearchQuery('');
     setAuditPage(0);
   }, []);
 
@@ -347,6 +375,8 @@ export default function AdminAnalyticsPage() {
         filters={filters}
         departments={departments}
         users={users}
+        userSearchQuery={userSearchQuery}
+        onUserSearchQueryChange={setUserSearchQuery}
         onFilterChange={handleFilterChange}
         onResetFilters={handleResetFilters}
         onPageChange={setAuditPage}

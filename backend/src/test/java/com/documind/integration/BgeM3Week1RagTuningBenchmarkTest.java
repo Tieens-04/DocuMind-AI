@@ -8,6 +8,7 @@ import com.documind.domain.entity.DocumentEntity;
 import com.documind.domain.enums.AccessLevel;
 import com.documind.domain.enums.DocumentStatus;
 import com.documind.domain.enums.Role;
+import com.documind.infrastructure.ai.DeduplicatingEmbeddingModel;
 import com.documind.infrastructure.storage.MinioStorageService;
 import com.documind.infrastructure.storage.StorageProperties;
 import com.documind.repository.DepartmentRepository;
@@ -184,7 +185,7 @@ class BgeM3Week1RagTuningBenchmarkTest {
 
     @Test
     void calibratesChunkingAndSimilarityThresholdWithLiveBgeM3AndVerifiesMilestone1Pipeline() throws Exception {
-        assertThat(embeddingModel).isInstanceOf(OllamaEmbeddingModel.class);
+        assertThat(DeduplicatingEmbeddingModel.unwrap(embeddingModel)).isInstanceOf(OllamaEmbeddingModel.class);
         assertThat(embeddingModel.dimensions()).isEqualTo(1024);
 
         List<SampleDocumentSpec> corpus = SampleEnterpriseCorpusFactory.buildWeek1EnterpriseCorpus();

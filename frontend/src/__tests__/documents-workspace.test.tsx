@@ -756,4 +756,149 @@ describe('DocumentsPage workspace integration', () => {
     expect(deptSelect).toBeDisabled();
     expect(deptSelect.value).toBe('dept-legacy-uuid');
   });
+
+  it('dispatches debounced server-side search query q and resets page to 0', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const requestedUrls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        return new Response(
+          JSON.stringify({
+            items: [buildDoc({ originalName: 'Quy chế bảo mật.pdf' })],
+            page: 0,
+            size: 100,
+            totalElements: 1,
+            totalPages: 1,
+          }),
+          { status: 200 },
+        );
+      }),
+    );
+
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    render(<DocumentsPage />);
+
+    expect(await screen.findByText('Quy chế bảo mật.pdf')).toBeInTheDocument();
+    const searchInput = screen.getByPlaceholderText('Tìm theo tên tài liệu...');
+    await user.type(searchInput, 'bao mat');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+
+    await waitFor(() => {
+      expect(
+        requestedUrls.some((u) => u.includes('/api/v1/documents?') && u.includes('q=bao+mat') && u.includes('page=0')),
+      ).toBe(true);
+    });
+  });
+
+  it('does not fire duplicate un-filtered page=0 request before 250ms when searching from page > 0', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const requestedUrls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        const isPage1 = url.includes('page=1');
+        return new Response(
+          JSON.stringify({
+            items: [buildDoc({ id: isPage1 ? 'doc-p1' : 'doc-p0', originalName: 'Quy chế bảo mật.pdf' })],
+            page: isPage1 ? 1 : 0,
+            size: 100,
+            totalElements: 200,
+            totalPages: 2,
+          }),
+          { status: 200 },
+        );
+      }),
+    );
+
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    render(<DocumentsPage />);
+
+    expect(await screen.findByText('Quy chế bảo mật.pdf')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Sau' }));
+    await waitFor(() => {
+      expect(requestedUrls.some((u) => u.includes('page=1'))).toBe(true);
+    });
+
+    const countBeforeSearch = requestedUrls.length;
+    const searchInput = screen.getByPlaceholderText('Tìm theo tên tài liệu...');
+    await user.type(searchInput, 'bao mat');
+
+    // Before 250ms debounce elapses, zero premature page=0 requests are dispatched
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(150);
+    });
+    expect(requestedUrls.length).toBe(countBeforeSearch);
+
+    // After 250ms debounce elapses, exactly one request with page=0 and q=bao+mat is dispatched
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(150);
+    });
+    await waitFor(() => {
+      const searchCalls = requestedUrls.slice(countBeforeSearch);
+      expect(searchCalls).toHaveLength(1);
+      expect(searchCalls[0]).toContain('page=0');
+      expect(searchCalls[0]).toContain('q=bao+mat');
+    });
+  });
+
+  it('preserves active search query q during >5 list polling', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const sixPending = Array.from({ length: 6 }, (_, index) =>
+      buildDoc({
+        id: `doc-q-${index}`,
+        originalName: `Chính sách ${index}.pdf`,
+        status: 'PENDING',
+        chunkCount: 0,
+      }),
+    );
+    const listUrls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/v1/documents?')) {
+          listUrls.push(url);
+        }
+        return new Response(
+          JSON.stringify({
+            items: sixPending,
+            page: 0,
+            size: 100,
+            totalElements: 6,
+            totalPages: 1,
+          }),
+          { status: 200 },
+        );
+      }),
+    );
+
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    render(<DocumentsPage />);
+
+    expect(await screen.findByText('Chính sách 0.pdf')).toBeInTheDocument();
+    const searchInput = screen.getByPlaceholderText('Tìm theo tên tài liệu...');
+    await user.type(searchInput, 'chinh sach');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+
+    const countAfterSearch = listUrls.length;
+    expect(listUrls[countAfterSearch - 1]).toContain('q=chinh+sach');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2600);
+    });
+
+    expect(listUrls.length).toBeGreaterThan(countAfterSearch);
+    expect(listUrls[listUrls.length - 1]).toContain('q=chinh+sach');
+  });
 });

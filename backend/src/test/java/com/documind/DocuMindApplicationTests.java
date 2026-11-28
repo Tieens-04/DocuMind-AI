@@ -1,5 +1,6 @@
 package com.documind;
 
+import com.documind.infrastructure.ai.DeduplicatingEmbeddingModel;
 import com.documind.service.document.CallerContextResolver;
 import com.documind.service.document.DevFallbackCallerContextResolver;
 import com.documind.service.document.ProdCallerContextResolver;
@@ -49,7 +50,8 @@ class DocuMindApplicationTests {
 
         assertThat(primaryChatClient).isNotNull();
         assertThat(geminiChatClient).isNotNull().isNotSameAs(primaryChatClient);
-        assertThat(embeddingModel).isInstanceOf(OllamaEmbeddingModel.class);
+        assertThat(embeddingModel).isInstanceOf(DeduplicatingEmbeddingModel.class);
+        assertThat(DeduplicatingEmbeddingModel.unwrap(embeddingModel)).isInstanceOf(OllamaEmbeddingModel.class);
 
         assertThat(applicationContext.containsBean("applicationTaskExecutor")).isTrue();
         assertThat(applicationContext.containsBean("taskExecutor")).isTrue();
@@ -71,6 +73,6 @@ class DocuMindApplicationTests {
         assertThat(environment.getProperty("spring.datasource.hikari.connection-timeout", Long.class)).isEqualTo(5000L);
         assertThat(environment.getProperty("spring.data.redis.timeout")).isEqualTo("500ms");
         assertThat(environment.getProperty("spring.data.redis.connect-timeout")).isEqualTo("1s");
-        assertThat(environment.getProperty("server.forward-headers-strategy")).isEqualTo("native");
+        assertThat(environment.getProperty("server.forward-headers-strategy")).isEqualTo("none");
     }
 }

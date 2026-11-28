@@ -37,9 +37,10 @@ class JwtServiceTest {
 
         UUID userId = UUID.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
         UUID deptId = UUID.fromString("22222222-2222-2222-2222-222222222222");
+        UUID sessionId = UUID.fromString("33333333-3333-3333-3333-333333333333");
         UserEntity user = buildUser(userId, deptId, "manager.hr@documind.ai", "HR Manager", Role.DEPARTMENT_MANAGER);
 
-        JwtService.IssuedAccessToken issued = jwtService.generateAccessToken(user);
+        JwtService.IssuedAccessToken issued = jwtService.generateAccessToken(user, sessionId);
 
         assertThat(issued.token()).isNotBlank();
         assertThat(issued.jti()).isNotBlank();
@@ -55,6 +56,7 @@ class JwtServiceTest {
         assertThat(claims.role()).isEqualTo(Role.DEPARTMENT_MANAGER);
         assertThat(claims.issuedAt()).isEqualTo(FIXED_NOW);
         assertThat(claims.expiresAt()).isEqualTo(FIXED_NOW.plus(Duration.ofMinutes(15)));
+        assertThat(claims.sessionId()).isEqualTo(sessionId);
         assertThat(jwtService.accessTokenTtl()).isEqualTo(Duration.ofMinutes(15));
 
         // Second token issued at the exact same wall-clock instant receives strictly greater monotonic iatMs

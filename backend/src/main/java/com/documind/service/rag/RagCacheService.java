@@ -59,6 +59,7 @@ public class RagCacheService {
 
     public static final String L1_KEY_PREFIX = "documind:rag:l1:v1:";
     public static final String L1_CONTEXT_KEY_PREFIX = "documind:rag:l1:ctx:v1:";
+    public static final String L1_INDEX_KEY = "documind:rag:l1:index";
     public static final String DEPT_VERSION_KEY_PREFIX = "documind:rag:ver:dept:";
     public static final String GLOBAL_VERSION_KEY = "documind:rag:ver:global";
 
@@ -66,6 +67,7 @@ public class RagCacheService {
     private static final Pattern WHITESPACE_COLLAPSE = Pattern.compile("[\\s\\u00A0]+");
     private static final String ABSTAINED_MARKER = "[ABSTAINED]";
     private static final DefaultRedisScript<Long> MONOTONIC_MULTI_VERSION_SET_SCRIPT = createMonotonicMultiVersionScript();
+    private static final DefaultRedisScript<Long> BOUNDED_L1_SET_SCRIPT = createBoundedL1SetScript();
 
     private final Supplier<StringRedisTemplate> redisTemplateSupplier;
     private final Supplier<DepartmentRepository> departmentRepositorySupplier;
@@ -771,7 +773,23 @@ public class RagCacheService {
         }
         try {
             String json = objectMapper.writeValueAsString(payload);
-            redis.opsForValue().set(l1Key, json, ttl);
+            int maxBytes = ragProperties.cache().maxL1EntryBytes();
+            int payloadBytes = json.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+            if (payloadBytes > maxBytes) {
+                log.debug("Skipping Redis L1 cache key {} because payload {} bytes exceeds cap {}", l1Key, payloadBytes, maxBytes);
+                return;
+            }
+            long ttlMs = Math.max(1L, ttl.toMillis());
+            long nowMs = clock.instant().toEpochMilli();
+            int maxEntries = ragProperties.cache().maxL1Entries();
+            redis.execute(
+                BOUNDED_L1_SET_SCRIPT,
+                List.of(L1_INDEX_KEY, l1Key),
+                json,
+                String.valueOf(ttlMs),
+                String.valueOf(nowMs),
+                String.valueOf(maxEntries)
+            );
         } catch (JsonProcessingException | RuntimeException ex) {
             log.warn("Failed to write Redis L1 cache key {}: {}", l1Key, ex.getMessage());
         }
@@ -921,12 +939,47 @@ public class RagCacheService {
                 if incoming ~= nil and incoming >= 1 then
                     local current = tonumber(redis.call('GET', KEYS[i]))
                     if current == nil or incoming > current then
-                        redis.call('SET', KEYS[i], tostring(incoming), 'PX', ttlMs)
+            redis.call('SET', KEYS[i], tostring(incoming), 'PX', ttlMs)
                         updated = updated + 1
                     end
                 end
             end
             return updated
+            """);
+        return script;
+    }
+
+    private static DefaultRedisScript<Long> createBoundedL1SetScript() {
+        DefaultRedisScript<Long> script = new DefaultRedisScript<>();
+        script.setResultType(Long.class);
+        script.setScriptText("""
+            local indexKey = KEYS[1]
+            local l1Key = KEYS[2]
+            local payload = ARGV[1]
+            local ttlMs = tonumber(ARGV[2])
+            local nowMs = tonumber(ARGV[3])
+            local maxEntries = tonumber(ARGV[4])
+            if ttlMs == nil or ttlMs <= 0 then
+                return 0
+            end
+            redis.call('ZREMRANGEBYSCORE', indexKey, '-inf', nowMs)
+            redis.call('ZREM', indexKey, l1Key)
+            if maxEntries ~= nil and maxEntries > 0 then
+                local currentCount = redis.call('ZCARD', indexKey)
+                local targetMaxExisting = maxEntries - 1
+                if currentCount > targetMaxExisting then
+                    local excess = currentCount - targetMaxExisting
+                    local evicted = redis.call('ZPOPMIN', indexKey, excess)
+                    for i = 1, #evicted, 2 do
+                        redis.call('DEL', evicted[i])
+                    end
+                end
+            end
+            local expiresAtMs = nowMs + ttlMs
+            redis.call('SET', l1Key, payload, 'PX', ttlMs)
+            redis.call('ZADD', indexKey, expiresAtMs, l1Key)
+            redis.call('PEXPIRE', indexKey, math.max(ttlMs, 86400000))
+            return 1
             """);
         return script;
     }

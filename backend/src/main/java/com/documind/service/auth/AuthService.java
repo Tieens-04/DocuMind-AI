@@ -14,9 +14,11 @@ import com.documind.exception.AccountDisabledException;
 import com.documind.exception.AuthenticationRequiredException;
 import com.documind.exception.InvalidCredentialsException;
 import com.documind.exception.InvalidTokenException;
+import com.documind.infrastructure.ratelimit.RateLimitService;
 import com.documind.infrastructure.security.ClientIpResolver;
 import com.documind.infrastructure.security.CustomUserDetails;
 import com.documind.infrastructure.security.JwtService;
+import com.documind.infrastructure.storage.StorageProperties;
 import com.documind.repository.AuditLogRepository;
 import com.documind.repository.RefreshTokenRepository;
 import com.documind.repository.UserRepository;
@@ -32,6 +34,8 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Locale;
@@ -51,6 +55,7 @@ public class AuthService {
     private static final Logger log = LoggerFactory.getLogger(AuthService.class);
     private static final String TOKEN_TYPE_BEARER = "Bearer";
     private static final int MAX_USER_AGENT_LENGTH = 512;
+    private static final Duration DEFAULT_PREVIEW_EXPIRY = Duration.ofMinutes(15);
 
     private final Supplier<UserRepository> userRepositorySupplier;
     private final Supplier<RefreshTokenRepository> refreshTokenRepositorySupplier;
@@ -59,6 +64,8 @@ public class AuthService {
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
     private final TokenBlacklistService tokenBlacklistService;
+    private final Supplier<RateLimitService> rateLimitServiceSupplier;
+    private final Duration previewExpiry;
     private final Clock clock;
     private final String dummyPasswordHash;
 
@@ -70,7 +77,9 @@ public class AuthService {
         ObjectProvider<PlatformTransactionManager> transactionManagerProvider,
         PasswordEncoder passwordEncoder,
         JwtService jwtService,
-        TokenBlacklistService tokenBlacklistService
+        TokenBlacklistService tokenBlacklistService,
+        ObjectProvider<RateLimitService> rateLimitServiceProvider,
+        ObjectProvider<StorageProperties> storagePropertiesProvider
     ) {
         this(
             () -> Objects.requireNonNull(userRepositoryProvider, "userRepositoryProvider must not be null").getObject(),
@@ -80,6 +89,8 @@ public class AuthService {
             passwordEncoder,
             jwtService,
             tokenBlacklistService,
+            () -> rateLimitServiceProvider != null ? rateLimitServiceProvider.getIfAvailable() : null,
+            resolvePreviewExpiry(storagePropertiesProvider != null ? storagePropertiesProvider.getIfAvailable() : null),
             Clock.systemUTC()
         );
     }
@@ -95,6 +106,32 @@ public class AuthService {
         Clock clock
     ) {
         this(
+            userRepository,
+            refreshTokenRepository,
+            auditLogRepository,
+            transactionManager,
+            passwordEncoder,
+            jwtService,
+            tokenBlacklistService,
+            null,
+            DEFAULT_PREVIEW_EXPIRY,
+            clock
+        );
+    }
+
+    public AuthService(
+        UserRepository userRepository,
+        RefreshTokenRepository refreshTokenRepository,
+        AuditLogRepository auditLogRepository,
+        PlatformTransactionManager transactionManager,
+        PasswordEncoder passwordEncoder,
+        JwtService jwtService,
+        TokenBlacklistService tokenBlacklistService,
+        RateLimitService rateLimitService,
+        Duration previewExpiry,
+        Clock clock
+    ) {
+        this(
             () -> Objects.requireNonNull(userRepository, "userRepository must not be null"),
             () -> Objects.requireNonNull(refreshTokenRepository, "refreshTokenRepository must not be null"),
             () -> Objects.requireNonNull(auditLogRepository, "auditLogRepository must not be null"),
@@ -102,6 +139,10 @@ public class AuthService {
             passwordEncoder,
             jwtService,
             tokenBlacklistService,
+            () -> rateLimitService,
+            previewExpiry != null && !previewExpiry.isNegative() && !previewExpiry.isZero()
+                ? previewExpiry
+                : DEFAULT_PREVIEW_EXPIRY,
             clock
         );
     }
@@ -114,6 +155,8 @@ public class AuthService {
         PasswordEncoder passwordEncoder,
         JwtService jwtService,
         TokenBlacklistService tokenBlacklistService,
+        Supplier<RateLimitService> rateLimitServiceSupplier,
+        Duration previewExpiry,
         Clock clock
     ) {
         this.userRepositorySupplier = Objects.requireNonNull(userRepositorySupplier, "userRepositorySupplier must not be null");
@@ -123,6 +166,8 @@ public class AuthService {
         this.passwordEncoder = Objects.requireNonNull(passwordEncoder, "passwordEncoder must not be null");
         this.jwtService = Objects.requireNonNull(jwtService, "jwtService must not be null");
         this.tokenBlacklistService = Objects.requireNonNull(tokenBlacklistService, "tokenBlacklistService must not be null");
+        this.rateLimitServiceSupplier = rateLimitServiceSupplier != null ? rateLimitServiceSupplier : () -> null;
+        this.previewExpiry = previewExpiry != null ? previewExpiry : DEFAULT_PREVIEW_EXPIRY;
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
         this.dummyPasswordHash = this.passwordEncoder.encode("documind-dummy-" + UUID.randomUUID());
     }
@@ -136,6 +181,11 @@ public class AuthService {
         String normalizedEmail = request.email().trim().toLowerCase(Locale.ROOT);
         String safeIp = ClientIpResolver.normalize(ipAddress);
         String safeUserAgent = truncate(userAgent, MAX_USER_AGENT_LENGTH);
+
+        RateLimitService rateLimitService = rateLimitServiceSupplier.get();
+        if (rateLimitService != null) {
+            rateLimitService.consumeLoginAttempt(safeIp, normalizedEmail, "/api/v1/auth/login");
+        }
 
         Optional<UserEntity> foundUser = userRepositorySupplier.get().findByEmailIgnoreCase(normalizedEmail);
         if (foundUser.isEmpty()) {
@@ -175,10 +225,11 @@ public class AuthService {
                 return new LoginTxOutcome.AccountDisabled();
             }
 
-            JwtService.IssuedAccessToken accessToken = jwtService.generateAccessToken(lockedUser);
+            UUID sessionId = UUID.randomUUID();
+            JwtService.IssuedAccessToken accessToken = jwtService.generateAccessToken(lockedUser, sessionId);
             OffsetDateTime now = nowUtc();
             OffsetDateTime refreshExpiresAt = now.plus(jwtService.refreshTokenTtl());
-            persistRefreshToken(lockedUser, refreshHash, refreshExpiresAt, safeUserAgent, safeIp, now);
+            persistRefreshToken(lockedUser, sessionId, refreshHash, refreshExpiresAt, safeUserAgent, safeIp, now);
             saveAuditEntry(lockedUser, AuditActionType.AUTH_LOGIN, HttpStatus.OK.value(), safeIp, elapsedMillis(startedAtNanos));
             return new LoginTxOutcome.Success(buildTokenResponse(accessToken, rawRefreshToken, lockedUser));
         });
@@ -254,7 +305,8 @@ public class AuthService {
                 );
             }
 
-            JwtService.IssuedAccessToken accessToken = jwtService.generateAccessToken(user);
+            UUID sessionId = storedToken.getSessionId() != null ? storedToken.getSessionId() : UUID.randomUUID();
+            JwtService.IssuedAccessToken accessToken = jwtService.generateAccessToken(user, sessionId);
             String newRawRefreshToken = RefreshTokenHasher.generateOpaqueToken();
             String newRefreshHash = RefreshTokenHasher.sha256Hex(newRawRefreshToken);
 
@@ -263,6 +315,7 @@ public class AuthService {
 
             persistRefreshToken(
                 user,
+                sessionId,
                 newRefreshHash,
                 now.plus(jwtService.refreshTokenTtl()),
                 safeUserAgent,
@@ -276,7 +329,7 @@ public class AuthService {
         return switch (outcome) {
             case RefreshTxOutcome.Success(AuthTokenResponse response) -> response;
             case RefreshTxOutcome.ReuseDetected(UUID userId) -> {
-                tokenBlacklistService.revokeAllUserTokens(userId, jwtService.accessTokenTtl());
+                tokenBlacklistService.revokeAllUserTokens(userId, effectiveRevocationTtl());
                 throw new InvalidTokenException(
                     InvalidTokenException.CODE_REFRESH_TOKEN_REUSED,
                     "Refresh token reuse detected; all sessions have been revoked"
@@ -289,8 +342,8 @@ public class AuthService {
 
     /**
      * Validates optional refresh token ownership first, blacklists the caller's access token {@code jti}
-     * in Redis (fail-closed, outside any DB transaction), then revokes the target token (or its entire
-     * active family if already rotated) / all active sessions and logs {@code AUTH_LOGOUT}.
+     * in Redis (fail-closed, outside any DB transaction) covering the full preview-token lifetime, then
+     * revokes the session family ({@code sid}) or all active user sessions in DB + Redis and logs {@code AUTH_LOGOUT}.
      */
     public void logout(CustomUserDetails principal, LogoutRequest request, String ipAddress) {
         if (principal == null) {
@@ -316,8 +369,13 @@ public class AuthService {
             }
         }
 
+        Duration revokeTtl = effectiveRevocationTtl();
         if (principal.tokenJti() != null && principal.tokenExpiresAt() != null) {
-            tokenBlacklistService.blacklist(principal.tokenJti(), principal.tokenExpiresAt());
+            Instant previewFloor = clock.instant().plus(previewExpiry);
+            Instant blacklistUntil = principal.tokenExpiresAt().isAfter(previewFloor)
+                ? principal.tokenExpiresAt()
+                : previewFloor;
+            tokenBlacklistService.blacklist(principal.tokenJti(), blacklistUntil);
         }
 
         OffsetDateTime now = nowUtc();
@@ -335,11 +393,24 @@ public class AuthService {
                 }
                 if (storedToken.getReplacedByHash() != null) {
                     refreshTokenRepositorySupplier.get().revokeAllActiveByUserId(principal.userId(), now);
-                } else if (storedToken.getRevokedAt() == null) {
-                    storedToken.setRevokedAt(now);
+                    tokenBlacklistService.revokeAllUserTokens(principal.userId(), revokeTtl);
+                } else {
+                    UUID tokenSessionId = storedToken.getSessionId();
+                    if (tokenSessionId != null) {
+                        refreshTokenRepositorySupplier.get().revokeAllActiveBySessionId(tokenSessionId, now);
+                        tokenBlacklistService.revokeSession(tokenSessionId, revokeTtl);
+                    }
+                    if (storedToken.getRevokedAt() == null) {
+                        storedToken.setRevokedAt(now);
+                    }
+                    if (principal.sessionId() != null && !principal.sessionId().equals(tokenSessionId)) {
+                        refreshTokenRepositorySupplier.get().revokeAllActiveBySessionId(principal.sessionId(), now);
+                        tokenBlacklistService.revokeSession(principal.sessionId(), revokeTtl);
+                    }
                 }
             } else {
                 refreshTokenRepositorySupplier.get().revokeAllActiveByUserId(principal.userId(), now);
+                tokenBlacklistService.revokeAllUserTokens(principal.userId(), revokeTtl);
             }
 
             UserEntity user = userRepositorySupplier.get()
@@ -386,6 +457,7 @@ public class AuthService {
 
     private void persistRefreshToken(
         UserEntity user,
+        UUID sessionId,
         String tokenHash,
         OffsetDateTime expiresAt,
         String userAgent,
@@ -394,12 +466,26 @@ public class AuthService {
     ) {
         RefreshTokenEntity entity = new RefreshTokenEntity();
         entity.setUser(user);
+        entity.setSessionId(sessionId);
         entity.setTokenHash(tokenHash);
         entity.setExpiresAt(expiresAt);
         entity.setUserAgent(userAgent);
         entity.setIpAddress(ipAddress);
         entity.setCreatedAt(createdAt);
         refreshTokenRepositorySupplier.get().save(entity);
+    }
+
+    private Duration effectiveRevocationTtl() {
+        Duration accessTtl = jwtService.accessTokenTtl();
+        return accessTtl.compareTo(previewExpiry) >= 0 ? accessTtl : previewExpiry;
+    }
+
+    private static Duration resolvePreviewExpiry(StorageProperties storageProperties) {
+        if (storageProperties != null && storageProperties.presignedExpiry() != null
+            && !storageProperties.presignedExpiry().isZero() && !storageProperties.presignedExpiry().isNegative()) {
+            return storageProperties.presignedExpiry();
+        }
+        return DEFAULT_PREVIEW_EXPIRY;
     }
 
     private void recordAuthAudit(

@@ -40,7 +40,6 @@ import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
 import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
 import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
 import software.amazon.awssdk.services.s3.model.S3Object;
-import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -616,36 +615,23 @@ class DocumentReindexAndPreviewIntegrationTest {
         assertThat(queryStorageKey(doc.id())).isEqualTo(originalStorageKey);
         assertThat(listBucketObjectKeys()).containsExactly(originalStorageKey);
 
-        // Live MinIO SigV4 verification with distinct internal endpoint (127.0.0.1) vs publicEndpoint (localhost)
-        URI containerEndpoint = URI.create(storageProperties.endpoint());
-        String internalIpEndpoint = containerEndpoint.getScheme() + "://127.0.0.1:" + containerEndpoint.getPort();
-        String publicHostEndpoint = containerEndpoint.getScheme() + "://localhost:" + containerEndpoint.getPort();
-        StorageProperties splitEndpointProps = new StorageProperties(
-            internalIpEndpoint,
-            storageProperties.accessKey(),
-            storageProperties.secretKey(),
-            storageProperties.bucket(),
-            storageProperties.region(),
-            storageProperties.uploadTimeout(),
-            storageProperties.presignedExpiry(),
-            publicHostEndpoint
+        // Live download-gated preview endpoint streams identical inline bytes directly from MinIO
+        DocumentPreviewUrlResponse previewResp = objectMapper.readValue(
+            sendGet("/api/v1/documents/" + doc.id() + "/preview-url", hrManagerToken).body(),
+            DocumentPreviewUrlResponse.class
         );
-        try (S3Presigner splitPresigner = new MinioConfig().s3Presigner(splitEndpointProps)) {
-            MinioStorageService splitStorageService = new MinioStorageService(s3Client, splitPresigner, splitEndpointProps);
-            URL publicSignedUrl = splitStorageService.generatePresignedGetUrl(originalStorageKey, doc.originalName());
-            assertThat(publicSignedUrl.getHost()).isEqualTo("localhost");
-            HttpResponse<byte[]> livePublicResp = httpClient.send(
-                HttpRequest.newBuilder(publicSignedUrl.toURI()).GET().timeout(Duration.ofSeconds(10)).build(),
-                HttpResponse.BodyHandlers.ofByteArray()
-            );
-            assertThat(livePublicResp.statusCode()).isEqualTo(200);
-            assertThat(livePublicResp.headers().firstValue("Content-Disposition"))
-                .isPresent()
-                .get()
-                .asString()
-                .startsWith("inline;");
-            assertThat(livePublicResp.body()).isEqualTo(pdfBytes);
-        }
+        URI signedUri = URI.create(previewResp.previewUrl());
+        HttpResponse<byte[]> livePublicResp = httpClient.send(
+            HttpRequest.newBuilder(signedUri).GET().timeout(Duration.ofSeconds(10)).build(),
+            HttpResponse.BodyHandlers.ofByteArray()
+        );
+        assertThat(livePublicResp.statusCode()).isEqualTo(200);
+        assertThat(livePublicResp.headers().firstValue("Content-Disposition"))
+            .isPresent()
+            .get()
+            .asString()
+            .startsWith("inline;");
+        assertThat(livePublicResp.body()).isEqualTo(pdfBytes);
     }
 
     @Test

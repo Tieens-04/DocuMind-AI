@@ -4,6 +4,7 @@ import com.documind.domain.enums.AccessLevel;
 import com.documind.domain.enums.CacheTier;
 import com.documind.domain.enums.DocumentStatus;
 import com.documind.domain.enums.Role;
+import com.documind.infrastructure.ai.DeduplicatingEmbeddingModel;
 import com.documind.infrastructure.security.CustomUserDetails;
 import com.documind.infrastructure.storage.MinioStorageService;
 import com.documind.infrastructure.storage.StorageProperties;
@@ -221,7 +222,7 @@ class LiveBgeM3CacheSlaBenchmarkTest {
 
     @Test
     void measuresLiveBgeM3L1AndL2CacheSlaOverRealSse() throws Exception {
-        assertThat(embeddingModel).isInstanceOf(OllamaEmbeddingModel.class);
+        assertThat(DeduplicatingEmbeddingModel.unwrap(embeddingModel)).isInstanceOf(OllamaEmbeddingModel.class);
 
         UUID deptId = UUID.randomUUID();
         String deptCode = "CB_" + deptId.toString().substring(0, 8).toUpperCase(Locale.ROOT);

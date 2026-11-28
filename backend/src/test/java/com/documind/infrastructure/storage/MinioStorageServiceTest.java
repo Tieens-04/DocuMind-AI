@@ -16,15 +16,10 @@ import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectResponse;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.model.PutObjectResponse;
-import software.amazon.awssdk.services.s3.presigner.S3Presigner;
-import software.amazon.awssdk.services.s3.presigner.model.GetObjectPresignRequest;
-import software.amazon.awssdk.services.s3.presigner.model.PresignedGetObjectRequest;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.URI;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.UUID;
@@ -40,14 +35,12 @@ import static org.mockito.Mockito.when;
 class MinioStorageServiceTest {
 
     private S3Client s3Client;
-    private S3Presigner s3Presigner;
     private StorageProperties storageProperties;
     private MinioStorageService minioStorageService;
 
     @BeforeEach
     void setUp() {
         s3Client = mock(S3Client.class);
-        s3Presigner = mock(S3Presigner.class);
         storageProperties = new StorageProperties(
             "http://localhost:9000",
             "documind_minio",
@@ -57,7 +50,7 @@ class MinioStorageServiceTest {
             Duration.ofSeconds(60),
             Duration.ofMinutes(15)
         );
-        minioStorageService = new MinioStorageService(s3Client, s3Presigner, storageProperties);
+        minioStorageService = new MinioStorageService(s3Client, storageProperties);
     }
 
     @Test
@@ -71,49 +64,7 @@ class MinioStorageServiceTest {
         );
         assertThat(sevenArgWithNulls.uploadTimeout()).isEqualTo(Duration.ofSeconds(60));
         assertThat(sevenArgWithNulls.presignedExpiry()).isEqualTo(Duration.ofMinutes(15));
-        assertThat(sevenArgWithNulls.effectivePublicEndpoint()).isEqualTo("http://localhost:9000");
-
-        var blankPublicEndpoint = new StorageProperties(
-            "http://minio:9000", "ak", "sk", "documind-documents", "us-east-1", Duration.ofSeconds(30), Duration.ofMinutes(10), "   "
-        );
-        assertThat(blankPublicEndpoint.effectivePublicEndpoint()).isEqualTo("http://minio:9000");
-
-        var explicitPublicEndpoint = new StorageProperties(
-            "http://minio:9000", "ak", "sk", "documind-documents", "us-east-1", Duration.ofSeconds(30), Duration.ofMinutes(10), "  http://localhost:9000  "
-        );
-        assertThat(explicitPublicEndpoint.effectivePublicEndpoint()).isEqualTo("http://localhost:9000");
         assertThat(minioStorageService.presignedExpiry()).isEqualTo(Duration.ofMinutes(15));
-    }
-
-    @Test
-    void minioConfigPresignerSignsWithPublicEndpointHostWhileInternalEndpointDiffers() {
-        StorageProperties dockerProps = new StorageProperties(
-            "http://minio:9000",
-            "documind_minio",
-            "documind_minio_secret",
-            "documind-documents",
-            "us-east-1",
-            Duration.ofSeconds(60),
-            Duration.ofMinutes(15),
-            "http://localhost:9000"
-        );
-        MinioConfig config = new MinioConfig();
-        try (S3Presigner realPresigner = config.s3Presigner(dockerProps)) {
-            MinioStorageService realPresignService = new MinioStorageService(s3Client, realPresigner, dockerProps);
-            URL signedUrl = realPresignService.generatePresignedGetUrl(
-                "departments/dept-1/doc-1/v2/policy.pdf",
-                "policy.pdf"
-            );
-
-            assertThat(signedUrl.getProtocol()).isEqualTo("http");
-            assertThat(signedUrl.getHost()).isEqualTo("localhost");
-            assertThat(signedUrl.getPort()).isEqualTo(9000);
-            assertThat(signedUrl.getPath()).isEqualTo("/documind-documents/departments/dept-1/doc-1/v2/policy.pdf");
-            assertThat(signedUrl.getQuery())
-                .contains("X-Amz-Signature=")
-                .contains("X-Amz-Expires=900")
-                .contains("response-content-disposition=");
-        }
     }
 
     @Test
@@ -195,32 +146,8 @@ class MinioStorageServiceTest {
     }
 
     @Test
-    void generatePresignedGetUrlBuildsSafeInlineContentDispositionAndUses15MinuteExpiry() throws Exception {
-        String storageKey = "departments/dept-1/upload-1/v1/quy_che.pdf";
-        URL expectedUrl = URI.create("http://localhost:9000/documind-documents/" + storageKey + "?X-Amz-Expires=900").toURL();
-
-        PresignedGetObjectRequest presignedResponse = mock(PresignedGetObjectRequest.class);
-        when(presignedResponse.url()).thenReturn(expectedUrl);
-        when(s3Presigner.presignGetObject(any(GetObjectPresignRequest.class))).thenReturn(presignedResponse);
-
-        URL actualUrl = minioStorageService.generatePresignedGetUrl(
-            storageKey,
-            "Quy chế \"nhân sự\"\r\n2026.pdf"
-        );
-
-        assertThat(actualUrl).isEqualTo(expectedUrl);
-
-        ArgumentCaptor<GetObjectPresignRequest> presignCaptor = ArgumentCaptor.forClass(GetObjectPresignRequest.class);
-        verify(s3Presigner).presignGetObject(presignCaptor.capture());
-
-        GetObjectPresignRequest captured = presignCaptor.getValue();
-        assertThat(captured.signatureDuration()).isEqualTo(Duration.ofMinutes(15));
-
-        GetObjectRequest getRequest = captured.getObjectRequest();
-        assertThat(getRequest.bucket()).isEqualTo("documind-documents");
-        assertThat(getRequest.key()).isEqualTo(storageKey);
-
-        String disposition = getRequest.responseContentDisposition();
+    void buildInlineContentDispositionSanitizesControlCharsAndPreservesPageFragment() {
+        String disposition = MinioStorageService.buildInlineContentDisposition("Quy chế \"nhân sự\"\r\n2026.pdf");
         assertThat(disposition)
             .startsWith("inline; filename=\"")
             .doesNotContain("\r")
@@ -235,36 +162,13 @@ class MinioStorageServiceTest {
             .matches("[\\x20-\\x7E]+")
             .doesNotContain("\"")
             .doesNotContain("\\");
-    }
-
-    @Test
-    void generatePresignedGetUrlWithCustomExpiryUsesProvidedDuration() throws Exception {
-        String storageKey = "departments/dept-1/upload-1/v1/quy_che.pdf";
-        URL expectedUrl = URI.create("http://localhost:9000/documind-documents/" + storageKey + "?X-Amz-Expires=300").toURL();
-
-        PresignedGetObjectRequest presignedResponse = mock(PresignedGetObjectRequest.class);
-        when(presignedResponse.url()).thenReturn(expectedUrl);
-        when(s3Presigner.presignGetObject(any(GetObjectPresignRequest.class))).thenReturn(presignedResponse);
-
-        URL actualUrl = minioStorageService.generatePresignedGetUrl(storageKey, "quy_che.pdf", Duration.ofMinutes(5));
-
-        assertThat(actualUrl).isEqualTo(expectedUrl);
-        ArgumentCaptor<GetObjectPresignRequest> presignCaptor = ArgumentCaptor.forClass(GetObjectPresignRequest.class);
-        verify(s3Presigner).presignGetObject(presignCaptor.capture());
-        assertThat(presignCaptor.getValue().signatureDuration()).isEqualTo(Duration.ofMinutes(5));
-
-        SdkClientException presignFailure = SdkClientException.create("Presigner error");
-        when(s3Presigner.presignGetObject(any(GetObjectPresignRequest.class))).thenThrow(presignFailure);
-        assertThatThrownBy(() -> minioStorageService.generatePresignedGetUrl(storageKey, "quy_che.pdf"))
-            .isInstanceOf(DocumentStorageException.class)
-            .hasCause(presignFailure);
 
         assertThat(MinioStorageService.appendPageFragment(null, 2)).isNull();
         assertThat(MinioStorageService.appendPageFragment("   ", 2)).isNull();
-        assertThat(MinioStorageService.appendPageFragment("http://localhost:9000/a.pdf", null))
-            .isEqualTo("http://localhost:9000/a.pdf");
-        assertThat(MinioStorageService.appendPageFragment("http://localhost:9000/a.pdf", 3))
-            .isEqualTo("http://localhost:9000/a.pdf#page=3");
+        assertThat(MinioStorageService.appendPageFragment("http://localhost:8081/api/v1/documents/1/content?token=t", null))
+            .isEqualTo("http://localhost:8081/api/v1/documents/1/content?token=t");
+        assertThat(MinioStorageService.appendPageFragment("http://localhost:8081/api/v1/documents/1/content?token=t", 3))
+            .isEqualTo("http://localhost:8081/api/v1/documents/1/content?token=t#page=3");
     }
 
     @Test

@@ -10,6 +10,7 @@ import com.documind.domain.enums.CacheTier;
 import com.documind.exception.LlmProviderException;
 import com.documind.exception.ResourceNotFoundException;
 import com.documind.infrastructure.ai.AiProperties;
+import com.documind.infrastructure.ai.DeduplicatingEmbeddingModel;
 import com.documind.infrastructure.config.IngestionAsyncConfig;
 import com.documind.infrastructure.security.PreviewBaseUrlResolver;
 import com.documind.service.chat.ChatSessionService;
@@ -284,7 +285,7 @@ public class RagChatStreamService {
     private void runStreamPipeline(StreamExecutionContext ctx, StreamExecutionState state) {
         SecurityContextHolder.setContext(ctx.securityContextSnapshot());
         state.registerWorker(Thread.currentThread());
-        try {
+        try (DeduplicatingEmbeddingModel.Scope ignoredScope = DeduplicatingEmbeddingModel.openScope()) {
             if (checkAbortOrTimeout(ctx, state)) {
                 return;
             }

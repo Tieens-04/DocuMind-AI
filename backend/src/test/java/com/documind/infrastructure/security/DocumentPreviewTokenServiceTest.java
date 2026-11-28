@@ -68,6 +68,7 @@ class DocumentPreviewTokenServiceTest {
 
     @Test
     void issuesAndVerifiesDomainSeparatedPreviewTokenAndBlocksCrossTokenConfusion() {
+        UUID sessionId = UUID.fromString("33333333-3333-3333-3333-333333333333");
         CustomUserDetails principal = new CustomUserDetails(
             USER_ID,
             HR_DEPT_ID,
@@ -75,7 +76,8 @@ class DocumentPreviewTokenServiceTest {
             "HR Employee",
             Role.STANDARD_EMPLOYEE,
             "access-jti-123",
-            FIXED_NOW.plusSeconds(900)
+            FIXED_NOW.plusSeconds(900),
+            sessionId
         );
         SecurityContextHolder.getContext().setAuthentication(
             new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities())
@@ -95,6 +97,7 @@ class DocumentPreviewTokenServiceTest {
         assertThat(verified.role()).isEqualTo(Role.STANDARD_EMPLOYEE);
         assertThat(verified.jwtAuthenticated()).isTrue();
         assertThat(verified.accessTokenJti()).isEqualTo("access-jti-123");
+        assertThat(verified.sessionId()).isEqualTo(sessionId);
 
         // Swapped document ID in path -> 403 DocumentAccessDeniedException
         assertThatThrownBy(() -> previewTokenService.verifyToken(issued.token(), OTHER_DOC_ID))

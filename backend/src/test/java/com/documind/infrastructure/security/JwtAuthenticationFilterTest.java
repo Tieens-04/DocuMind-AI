@@ -80,9 +80,10 @@ class JwtAuthenticationFilterTest {
     void populatesSecurityContextStatelesslyAndRestoresOnAsyncDispatchWithoutRecheckingRedis() throws Exception {
         UUID userId = UUID.randomUUID();
         UUID deptId = UUID.randomUUID();
+        UUID sessionId = UUID.randomUUID();
         UserEntity user = buildUser(userId, deptId, "manager.hr@documind.ai", "HR Manager", Role.DEPARTMENT_MANAGER);
-        JwtService.IssuedAccessToken issued = jwtService.generateAccessToken(user);
-        when(tokenBlacklistService.isTokenRevoked(issued.jti(), userId, FIXED_NOW)).thenReturn(false);
+        JwtService.IssuedAccessToken issued = jwtService.generateAccessToken(user, sessionId);
+        when(tokenBlacklistService.isTokenRevoked(issued.jti(), sessionId, userId, FIXED_NOW)).thenReturn(false);
 
         MockHttpServletRequest initialRequest = new MockHttpServletRequest("GET", "/api/v1/chat/stream");
         initialRequest.addHeader(HttpHeaders.AUTHORIZATION, "Bearer " + issued.token());
@@ -105,7 +106,7 @@ class JwtAuthenticationFilterTest {
         assertThat(filter.shouldNotFilterAsyncDispatch()).isFalse();
         filter.doFilter(initialRequest, initialResponse, initialChain);
 
-        verify(tokenBlacklistService, times(1)).isTokenRevoked(issued.jti(), userId, FIXED_NOW);
+        verify(tokenBlacklistService, times(1)).isTokenRevoked(issued.jti(), sessionId, userId, FIXED_NOW);
         org.springframework.security.web.context.RequestAttributeSecurityContextRepository repo =
             new org.springframework.security.web.context.RequestAttributeSecurityContextRepository();
         org.springframework.security.core.context.SecurityContext savedContext = repo.loadDeferredContext(initialRequest).get();
@@ -127,15 +128,16 @@ class JwtAuthenticationFilterTest {
         filter.doFilter(asyncRequest, asyncResponse, asyncChain);
 
         // Redis was still only checked once on initial REQUEST dispatch
-        verify(tokenBlacklistService, times(1)).isTokenRevoked(issued.jti(), userId, FIXED_NOW);
+        verify(tokenBlacklistService, times(1)).isTokenRevoked(issued.jti(), sessionId, userId, FIXED_NOW);
     }
 
     @Test
     void rejectsBlacklistedTokenWith401ProblemDetailAndWwwAuthenticateHeader() throws Exception {
         UUID userId = UUID.randomUUID();
+        UUID sessionId = UUID.randomUUID();
         UserEntity user = buildUser(userId, UUID.randomUUID(), "user@documind.ai", "User", Role.STANDARD_EMPLOYEE);
-        JwtService.IssuedAccessToken issued = jwtService.generateAccessToken(user);
-        when(tokenBlacklistService.isTokenRevoked(issued.jti(), userId, FIXED_NOW)).thenReturn(true);
+        JwtService.IssuedAccessToken issued = jwtService.generateAccessToken(user, sessionId);
+        when(tokenBlacklistService.isTokenRevoked(issued.jti(), sessionId, userId, FIXED_NOW)).thenReturn(true);
 
         MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/v1/auth/me");
         request.addHeader(HttpHeaders.AUTHORIZATION, "Bearer " + issued.token());
@@ -249,10 +251,11 @@ class JwtAuthenticationFilterTest {
     @Test
     void delegatesToHandlerExceptionResolverFailClosedWhenRedisBlacklistStoreUnavailable() throws Exception {
         UUID userId = UUID.randomUUID();
+        UUID sessionId = UUID.randomUUID();
         UserEntity user = buildUser(userId, UUID.randomUUID(), "u@documind.ai", "U", Role.STANDARD_EMPLOYEE);
-        JwtService.IssuedAccessToken issued = jwtService.generateAccessToken(user);
+        JwtService.IssuedAccessToken issued = jwtService.generateAccessToken(user, sessionId);
         AuthStateStoreUnavailableException storeDown = new AuthStateStoreUnavailableException("Redis unavailable");
-        when(tokenBlacklistService.isTokenRevoked(issued.jti(), userId, FIXED_NOW)).thenThrow(storeDown);
+        when(tokenBlacklistService.isTokenRevoked(issued.jti(), sessionId, userId, FIXED_NOW)).thenThrow(storeDown);
 
         MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/v1/documents");
         request.addHeader(HttpHeaders.AUTHORIZATION, "Bearer " + issued.token());
@@ -277,6 +280,29 @@ class JwtAuthenticationFilterTest {
         verify(chain).doFilter(request, response);
         verifyNoInteractions(tokenBlacklistService);
         assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+    }
+
+    @Test
+    void forwardsSessionIdClaimToFourArgRevocationCheckWhenPresent() throws Exception {
+        UUID userId = UUID.randomUUID();
+        UUID sessionId = UUID.randomUUID();
+        UserEntity user = buildUser(userId, UUID.randomUUID(), "sid@documind.ai", "Sid User", Role.STANDARD_EMPLOYEE);
+        JwtService.IssuedAccessToken issued = jwtService.generateAccessToken(user, sessionId);
+        when(tokenBlacklistService.isTokenRevoked(issued.jti(), sessionId, userId, FIXED_NOW)).thenReturn(true);
+
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/v1/documents");
+        request.addHeader(HttpHeaders.AUTHORIZATION, "Bearer " + issued.token());
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        FilterChain chain = mock(FilterChain.class);
+
+        filter.doFilter(request, response, chain);
+
+        verify(tokenBlacklistService).isTokenRevoked(issued.jti(), sessionId, userId, FIXED_NOW);
+        verifyNoInteractions(chain);
+        assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+        assertThat(response.getStatus()).isEqualTo(401);
+        JsonNode json = objectMapper.readTree(response.getContentAsString());
+        assertThat(json.path("errorCode").asText()).isEqualTo("TOKEN_REVOKED");
     }
 
     @Test

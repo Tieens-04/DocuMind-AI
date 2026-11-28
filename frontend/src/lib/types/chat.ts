@@ -48,6 +48,7 @@ export interface ChatMessageResponse {
   rewrittenQuery: string | null;
   citations: CitationDto[];
   abstained: boolean;
+  cacheTier?: CacheTier;
   promptTokens: number;
   completionTokens: number;
   latencyMs: number | null;
