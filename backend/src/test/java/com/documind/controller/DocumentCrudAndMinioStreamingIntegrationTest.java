@@ -340,6 +340,75 @@ class DocumentCrudAndMinioStreamingIntegrationTest {
     }
 
     @Test
+    void putReindexRejectsDuplicateSha256OfAnotherDocBlocksWhileFailedAndAllowsReuploadAfterDelete() throws Exception {
+        byte[] bytesA = "%PDF-1.4\n% DocA\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n".getBytes(StandardCharsets.US_ASCII);
+        byte[] bytesB = "%PDF-1.4\n% DocB\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n".getBytes(StandardCharsets.US_ASCII);
+
+        DocumentResponse docA = Objects.requireNonNull(
+            uploadBytes("doc-a.pdf", "application/pdf", bytesA, IT_DEPT_ID, AccessLevel.DEPARTMENT).getBody()
+        );
+        DocumentResponse docB = Objects.requireNonNull(
+            uploadBytes("doc-b.pdf", "application/pdf", bytesB, IT_DEPT_ID, AccessLevel.DEPARTMENT).getBody()
+        );
+
+        // PUT replace docB with docA's SHA-256 in same department -> 409 DUPLICATE_DOCUMENT & zero orphan S3 object
+        ResponseEntity<ProblemDetail> putDupResp = restTemplate.exchange(
+            "/api/v1/documents/" + docB.id(),
+            HttpMethod.PUT,
+            buildMultipartEntity("doc-b-dup.pdf", "application/pdf", bytesA, IT_DEPT_ID, AccessLevel.DEPARTMENT),
+            ProblemDetail.class
+        );
+        assertThat(putDupResp.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(Objects.requireNonNull(putDupResp.getBody()).getProperties())
+            .containsEntry("errorCode", "DUPLICATE_DOCUMENT");
+        ListObjectsV2Response objectsAfterDup = s3Client.listObjectsV2(ListObjectsV2Request.builder()
+            .bucket(storageProperties.bucket())
+            .prefix("departments/" + IT_DEPT_ID + "/")
+            .build());
+        assertThat(objectsAfterDup.contents()).hasSize(2);
+
+        // DELETE docA -> re-uploading exact bytesA succeeds with 202 Accepted
+        HttpHeaders mgrHeaders = new HttpHeaders();
+        mgrHeaders.set("X-Department-Id", IT_DEPT_ID.toString());
+        mgrHeaders.set("X-User-Role", "DEPARTMENT_MANAGER");
+        assertThat(restTemplate.exchange(
+            "/api/v1/documents/" + docA.id(), HttpMethod.DELETE, new HttpEntity<>(mgrHeaders), Void.class
+        ).getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
+
+        ResponseEntity<DocumentResponse> reuploadAfterDelete = uploadBytes(
+            "doc-a-reupload.pdf", "application/pdf", bytesA, IT_DEPT_ID, AccessLevel.DEPARTMENT
+        );
+        assertThat(reuploadAfterDelete.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
+
+        // Mark docB FAILED -> SHA-256 unique row still blocks duplicate upload with 409 until docB is deleted
+        jdbcTemplate.update("UPDATE documents SET status = 'FAILED' WHERE id = ?", docB.id());
+        ListObjectsV2Response objectsBeforeFailedDup = s3Client.listObjectsV2(ListObjectsV2Request.builder()
+            .bucket(storageProperties.bucket())
+            .prefix("departments/" + IT_DEPT_ID + "/")
+            .build());
+        ResponseEntity<ProblemDetail> duplicateWhileFailed = uploadBytesForError(
+            "doc-b-retry.pdf", "application/pdf", bytesB, IT_DEPT_ID, AccessLevel.DEPARTMENT
+        );
+        assertThat(duplicateWhileFailed.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(Objects.requireNonNull(duplicateWhileFailed.getBody()).getProperties())
+            .containsEntry("errorCode", "DUPLICATE_DOCUMENT");
+        ListObjectsV2Response objectsAfterFailedDup = s3Client.listObjectsV2(ListObjectsV2Request.builder()
+            .bucket(storageProperties.bucket())
+            .prefix("departments/" + IT_DEPT_ID + "/")
+            .build());
+        assertThat(objectsAfterFailedDup.contents()).hasSize(objectsBeforeFailedDup.contents().size());
+
+        assertThat(restTemplate.exchange(
+            "/api/v1/documents/" + docB.id(), HttpMethod.DELETE, new HttpEntity<>(mgrHeaders), Void.class
+        ).getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
+
+        ResponseEntity<DocumentResponse> reuploadAfterFailedDeleted = uploadBytes(
+            "doc-b-retry.pdf", "application/pdf", bytesB, IT_DEPT_ID, AccessLevel.DEPARTMENT
+        );
+        assertThat(reuploadAfterFailedDeleted.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
+    }
+
+    @Test
     void rejectsSpoofedMimeEmptyFileMissingPartAndInvalidPathParametersWithRfc7807() {
         byte[] pngBytes = new byte[]{
             (byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n',

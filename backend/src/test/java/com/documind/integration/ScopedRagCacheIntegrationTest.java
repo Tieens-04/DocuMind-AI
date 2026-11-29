@@ -858,6 +858,83 @@ class ScopedRagCacheIntegrationTest {
     }
 
     @Test
+    void tighteningPublicToDepartmentAndFailedPutReindexInvalidateCacheImmediately() throws Exception {
+        String itManagerJwt = client.login(port, Week2SseTestClient.IT_MANAGER_EMAIL, SEED_DEV_PASSWORD).accessToken();
+        String hrManagerJwt = client.login(port, Week2SseTestClient.HR_MANAGER_EMAIL, SEED_DEV_PASSWORD).accessToken();
+        String hrEmployeeJwt = client.login(port, Week2SseTestClient.HR_EMPLOYEE_EMAIL, SEED_DEV_PASSWORD).accessToken();
+        String salesEmployeeJwt = client.login(port, Week2SseTestClient.SALES_EMPLOYEE_EMAIL, SEED_DEV_PASSWORD).accessToken();
+
+        String publicContent = "Quy định trang phục công ty: mặc lịch sự từ thứ hai đến thứ sáu.";
+        String publicQ = "Quy định trang phục công ty như thế nào?";
+        embeddingModel.registerVector(publicContent, ControlledSemanticEmbeddingModel.unitAxis(10));
+        embeddingModel.registerVector(publicQ, ControlledSemanticEmbeddingModel.unitAxis(10));
+
+        DocumentResponse publicDoc = client.uploadAndAwaitCompleted(
+            port,
+            "public-dress-code.txt",
+            "text/plain",
+            publicContent.getBytes(StandardCharsets.UTF_8),
+            AccessLevel.PUBLIC,
+            IT_DEPT_ID,
+            itManagerJwt
+        );
+        warmAndVerifyL1Hit(salesEmployeeJwt, publicQ, "public-dress-code.txt");
+
+        // Tightening PUBLIC -> DEPARTMENT invalidates global/cross-dept cache; Sales viewer gets deterministic refusal
+        assertThat(client.sendJson(
+            port,
+            "PATCH",
+            "/api/v1/documents/" + publicDoc.id(),
+            Map.of("accessLevel", "DEPARTMENT"),
+            itManagerJwt
+        ).statusCode()).isEqualTo(200);
+
+        chatModel.resetCounts();
+        List<SseFrame> salesAfterTighten = client.collectAllSseFrames(port, Map.of("question", publicQ), salesEmployeeJwt);
+        client.assertDeterministicSseRefusal(salesAfterTighten, "lịch sự", "public-dress-code.txt", true);
+        assertThat(objectMapper.readTree(salesAfterTighten.getLast().data()).path("cacheHit").asBoolean()).isFalse();
+        assertThat(chatModel.answerCallCount()).isZero();
+
+        // Warm HR doc -> PUT replace with corrupt PDF fails after purging v1 -> cache invalidates & refuses cleanly
+        String hrContent = "Quy trình hội nhập nhân viên mới HR kéo dài 7 ngày.";
+        String hrQ = "Quy trình hội nhập nhân viên mới HR kéo dài bao lâu?";
+        embeddingModel.registerVector(hrContent, ControlledSemanticEmbeddingModel.unitAxis(11));
+        embeddingModel.registerVector(hrQ, ControlledSemanticEmbeddingModel.unitAxis(11));
+
+        DocumentResponse hrDoc = client.uploadAndAwaitCompleted(
+            port,
+            "hr-onboarding-v1.txt",
+            "text/plain",
+            hrContent.getBytes(StandardCharsets.UTF_8),
+            AccessLevel.DEPARTMENT,
+            HR_DEPT_ID,
+            hrManagerJwt
+        );
+        warmAndVerifyL1Hit(hrEmployeeJwt, hrQ, "hr-onboarding-v1.txt");
+
+        HttpResponse<String> corruptPut = client.sendMultipart(
+            port,
+            "PUT",
+            "/api/v1/documents/" + hrDoc.id(),
+            "hr-onboarding-v2-corrupt.pdf",
+            "application/pdf",
+            "%PDF-1.4\ncorrupt-payload".getBytes(StandardCharsets.US_ASCII),
+            AccessLevel.DEPARTMENT,
+            null,
+            hrManagerJwt
+        );
+        assertThat(corruptPut.statusCode()).isEqualTo(202);
+        DocumentStatusResponse failedV2 = client.awaitTerminalDocumentStatus(port, hrDoc.id(), hrManagerJwt, Duration.ofSeconds(20));
+        assertThat(failedV2.status()).isEqualTo(DocumentStatus.FAILED);
+
+        chatModel.resetCounts();
+        List<SseFrame> hrAfterFailedV2 = client.collectAllSseFrames(port, Map.of("question", hrQ), hrEmployeeJwt);
+        client.assertDeterministicSseRefusal(hrAfterFailedV2, "7 ngày", "hr-onboarding-v1.txt", true);
+        assertThat(objectMapper.readTree(hrAfterFailedV2.getLast().data()).path("cacheHit").asBoolean()).isFalse();
+        assertThat(chatModel.answerCallCount()).isZero();
+    }
+
+    @Test
     void rbacAndMultiTurnIsolationPreventCrossScopeAndCrossTopicCacheBleed() throws Exception {
         String adminJwt = client.login(port, Week2SseTestClient.ADMIN_EMAIL, SEED_DEV_PASSWORD).accessToken();
         String hrManagerJwt = client.login(port, Week2SseTestClient.HR_MANAGER_EMAIL, SEED_DEV_PASSWORD).accessToken();
