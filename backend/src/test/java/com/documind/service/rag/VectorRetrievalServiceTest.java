@@ -608,6 +608,66 @@ class VectorRetrievalServiceTest {
         assertThat(legacyParsed.docVersion()).isNull();
     }
 
+    @Test
+    void handlesTypedMetadataDistanceScoreFallbackSurrogateExcerptMissingParentAndInvalidInputs() {
+        CallerContext manager = new CallerContext(USER_ID, HR_DEPT_ID, Role.DEPARTMENT_MANAGER, "127.0.0.1");
+        setJwtPrincipal(USER_ID, HR_DEPT_ID, Role.DEPARTMENT_MANAGER);
+
+        UUID validDocId = UUID.randomUUID();
+        UUID missingParentDocId = UUID.randomUUID();
+
+        // Typed UUID / AccessLevel / String numbers / DISTANCE fallback + surrogate emoji truncation
+        Map<String, Object> typedMeta = new LinkedHashMap<>();
+        typedMeta.put(ChunkMetadataKeys.DOCUMENT_ID, validDocId);
+        typedMeta.put(ChunkMetadataKeys.DEPARTMENT_ID, HR_DEPT_ID);
+        typedMeta.put(ChunkMetadataKeys.ACCESS_LEVEL, AccessLevel.CONFIDENTIAL);
+        typedMeta.put(ChunkMetadataKeys.DOC_VERSION, "2");
+        typedMeta.put(ChunkMetadataKeys.CHUNK_INDEX, "-3");
+        typedMeta.put(ChunkMetadataKeys.PAGE_NUMBER, "0");
+        typedMeta.put(ChunkMetadataKeys.SECTION_HEADING, "   ");
+        typedMeta.put(org.springframework.ai.document.DocumentMetadata.DISTANCE.value(), 0.25d);
+        String longEmojiBody = "Chínhsáchbảomật".repeat(25) + "\uD83D\uDE00".repeat(200) + " cuốivăn bản";
+        Document typedDistanceHit = Document.builder().id("typed-1").text(longEmojiBody).metadata(typedMeta).build();
+
+        // Invalid UUID + non-numeric doc_version -> skipped cleanly
+        Map<String, Object> badUuidMeta = new LinkedHashMap<>();
+        badUuidMeta.put(ChunkMetadataKeys.DOCUMENT_ID, "not-a-uuid");
+        badUuidMeta.put(ChunkMetadataKeys.DEPARTMENT_ID, HR_DEPT_ID.toString());
+        badUuidMeta.put(ChunkMetadataKeys.ACCESS_LEVEL, "DEPARTMENT");
+        badUuidMeta.put(ChunkMetadataKeys.DOC_VERSION, "invalid-ver");
+        Document invalidIdHit = Document.builder().id("bad-1").text("ignored").metadata(badUuidMeta).score(0.95d).build();
+
+        // Missing distance & NaN score -> 0.0d similarity (< threshold -> dropped)
+        Document nanHit = chunk(UUID.randomUUID(), HR_DEPT_ID, AccessLevel.DEPARTMENT, "f.txt", 1, 0, null, null, Double.NaN, "body");
+
+        // Valid chunk whose parent row was deleted -> skipped cleanly
+        Document orphanChunk = chunk(
+            missingParentDocId, HR_DEPT_ID, AccessLevel.DEPARTMENT, "gone.pdf", 1, 0, 1, null, 0.88d, "Gone"
+        );
+
+        when(vectorStore.similaritySearch(any(SearchRequest.class)))
+            .thenReturn(java.util.Arrays.asList(null, invalidIdHit, nanHit, orphanChunk, typedDistanceHit));
+        when(documentRepository.findAllById(anyIterable())).thenReturn(List.of(
+            docEntity(validDocId, HR_DEPT_ID, AccessLevel.CONFIDENTIAL, DocumentStatus.COMPLETED, 2, "secret.pdf", "departments/hr/1/v2/secret.pdf")
+        ));
+        when(previewTokenService.issuePreviewUrl(validDocId, 2, manager))
+            .thenReturn(new DocumentPreviewTokenService.IssuedPreviewUrl(
+                "http://localhost:8081/preview", "tok", OffsetDateTime.now(ZoneOffset.UTC).plusMinutes(5)
+            ));
+
+        assertThatThrownBy(() -> retrievalService.retrieve("   ", manager))
+            .isInstanceOf(com.documind.exception.InvalidChatRequestException.class);
+        assertThatThrownBy(() -> VectorRetrievalService.normalizeQuery(null))
+            .isInstanceOf(com.documind.exception.InvalidChatRequestException.class);
+
+        List<RetrievedChunk> hits = retrievalService.retrieve("Quy định bảo mật?", manager);
+        assertThat(hits).hasSize(1);
+        assertThat(hits.getFirst().citation().pageNumber()).isNull();
+        assertThat(hits.getFirst().citation().sectionHeading()).isNull();
+        assertThat(hits.getFirst().citation().similarityScore()).isEqualTo(0.75d);
+        assertThat(hits.getFirst().citation().excerpt()).endsWith("...");
+    }
+
     private static void setJwtPrincipal(UUID userId, UUID departmentId, Role role) {
         CustomUserDetails principal = new CustomUserDetails(
             userId,

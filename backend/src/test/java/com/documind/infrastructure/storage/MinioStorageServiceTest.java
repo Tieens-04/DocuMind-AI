@@ -213,4 +213,58 @@ class MinioStorageServiceTest {
         assertThatCode(() -> minioStorageService.deleteObject(storageKey))
             .doesNotThrowAnyException();
     }
+
+    @Test
+    void coversStorageKeyValidationByteRangeBranchesQuietNullsAndDomainErrorUnwrapping() throws Exception {
+        UUID deptId = UUID.fromString("11111111-1111-1111-1111-111111111111");
+        UUID uploadId = UUID.fromString("22222222-2222-2222-2222-222222222222");
+
+        assertThatThrownBy(() -> minioStorageService.buildStorageKey(deptId, uploadId, 0, "file.pdf"))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> minioStorageService.buildStorageKey(deptId, uploadId, 1, null))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> minioStorageService.buildStorageKey(deptId, uploadId, 1, "   "))
+            .isInstanceOf(IllegalArgumentException.class);
+
+        minioStorageService.deleteObjectQuietly(null);
+        minioStorageService.deleteObjectQuietly("   ");
+
+        assertThat(MinioStorageService.buildInlineContentDisposition(null))
+            .contains("filename=\"document\"");
+        assertThat(MinioStorageService.buildInlineContentDisposition("\r\n\t"))
+            .contains("filename=\"document\"");
+
+        String storageKey = "departments/dept-1/upload-1/v1/range.pdf";
+        ResponseInputStream<GetObjectResponse> rangeStream1 = new ResponseInputStream<>(
+            GetObjectResponse.builder().contentLength(2L).build(),
+            AbortableInputStream.create(new ByteArrayInputStream(new byte[]{1, 2}))
+        );
+        ResponseInputStream<GetObjectResponse> rangeStream2 = new ResponseInputStream<>(
+            GetObjectResponse.builder().contentLength(2L).build(),
+            AbortableInputStream.create(new ByteArrayInputStream(new byte[]{1, 2}))
+        );
+        when(s3Client.getObject(any(GetObjectRequest.class))).thenReturn(rangeStream1, rangeStream2);
+
+        try (var s1 = minioStorageService.openStream(storageKey, "   ");
+             var s2 = minioStorageService.openStream(storageKey, " bytes=0-1 ")) {
+            assertThat(s1.readAllBytes()).containsExactly(1, 2);
+            assertThat(s2.readAllBytes()).containsExactly(1, 2);
+        }
+
+        ArgumentCaptor<GetObjectRequest> captor = ArgumentCaptor.forClass(GetObjectRequest.class);
+        verify(s3Client, org.mockito.Mockito.times(2)).getObject(captor.capture());
+        assertThat(captor.getAllValues().get(0).range()).isNull();
+        assertThat(captor.getAllValues().get(1).range()).isEqualTo("bytes=0-1");
+
+        var invalidReq = new com.documind.exception.InvalidDocumentRequestException("Empty stream");
+        SdkClientException nested = SdkClientException.create("wrapper", new RuntimeException("mid", invalidReq));
+        when(s3Client.putObject(any(PutObjectRequest.class), any(RequestBody.class))).thenThrow(nested);
+
+        assertThatThrownBy(() -> minioStorageService.uploadStream(
+            storageKey,
+            new ByteArrayInputStream(new byte[]{1}),
+            1L,
+            "application/pdf"
+        )).isSameAs(invalidReq);
+    }
 }

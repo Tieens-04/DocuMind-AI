@@ -396,6 +396,39 @@ class MarkdownAndPlainTextExtractorTest {
             .isEqualTo(DocumentExtractionErrorCode.CORRUPT_DOCUMENT);
     }
 
+    @Test
+    void handlesComplexRomanDecimalIntegerLookaheadAndPunctuationHeadingRejections() {
+        String complex = """
+            CHƯƠNG I: TỔNG QUAN
+            Mục 1. Khái niệm cơ bản
+            1.1 Định nghĩa chi tiết
+            1.2 Phạm vi áp dụng
+            Đây là đoạn văn bản giải thích chi tiết cho mục 1.2 nhưng không kết thúc bằng dấu chấm
+            Đây là câu dài hơn một trăm hai mươi ký tự rất nhiều để kiểm tra ngưỡng độ dài tối đa của tiêu đề trong bộ tách đoạn văn bản tiếng Việt thuần túy
+
+            1.1 Mục có lookahead là câu kết thúc bằng dấu hỏi?
+            Nội dung trả lời ngay bên dưới.
+
+            I. Phần một la mã
+            II. Phần hai la mã
+
+            1. Bước một có dấu chấm cuối câu?
+            Nội dung bước một.
+
+            IIII. Không phải số la mã hợp lệ
+            VV. Cũng không phải số la mã hợp lệ
+            IV. Mục la mã có trừ hợp lệ
+            Nội dung mục IV.
+
+            CHƯƠNG II: PHỤ LỤC
+            Điều 99. Quy định cuối cùng
+            """;
+        List<ExtractedSegment> segments = plainTextExtractor.extractFromText(complex, "complex.txt");
+        assertThat(segments).isNotEmpty();
+        assertThat(segments).anyMatch(s -> s.content().contains("Quy định cuối cùng"));
+        assertThat(segments).anyMatch(s -> s.content().contains("Nội dung trả lời ngay bên dưới."));
+    }
+
     private static byte[] concat(byte[] prefix, byte[] body) {
         byte[] out = new byte[prefix.length + body.length];
         System.arraycopy(prefix, 0, out, 0, prefix.length);

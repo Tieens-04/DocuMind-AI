@@ -535,6 +535,119 @@ class AuditLogServiceTest {
         assertThat(output.getOut() + output.getErr()).contains("Failed to persist async failure audit log");
     }
 
+    @Test
+    void coversSyncHelpersAuditOnlyBranchFallbackRateLimitWithoutTurnRepoAndNullGuards() {
+        UserEntity userRef = new UserEntity();
+        userRef.setId(USER_ID);
+        DepartmentEntity deptRef = new DepartmentEntity();
+        deptRef.setId(DEPT_ID);
+        when(userRepository.getReferenceById(USER_ID)).thenReturn(userRef);
+        when(departmentRepository.getReferenceById(DEPT_ID)).thenReturn(deptRef);
+        when(auditLogRepository.save(any(AuditLogEntity.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        // 1. Audit-only completed turn (persistChatTurn=false) with null userId/deptId
+        AuditLogService.CompletedChatTurnPayload auditOnly = new AuditLogService.CompletedChatTurnPayload(
+            null,
+            null,
+            null,
+            "Title",
+            "Question?",
+            null,
+            "Answer",
+            null,
+            true,
+            "groq",
+            null,
+            -1,
+            -2,
+            -5L,
+            null,
+            null,
+            false
+        );
+        assertThat(auditLogService.recordCompletedTurnSync(auditOnly)).isNull();
+        verify(auditLogRepository, times(1)).save(any(AuditLogEntity.class));
+
+        // 2. recordChatFailureSync with valid session lookup
+        UUID sessionId = UUID.randomUUID();
+        ChatSessionEntity session = new ChatSessionEntity();
+        session.setId(sessionId);
+        when(chatSessionRepository.findByIdAndUserIdForUpdate(sessionId, USER_ID)).thenReturn(Optional.of(session));
+        auditLogService.recordChatFailureSync(new AuditLogService.ChatFailureAuditPayload(
+            USER_ID,
+            DEPT_ID,
+            sessionId,
+            "Timed out",
+            10,
+            0,
+            500L,
+            "groq",
+            504,
+            null,
+            "10.0.0.1",
+            null
+        ));
+        ArgumentCaptor<AuditLogEntity> auditCaptor = ArgumentCaptor.forClass(AuditLogEntity.class);
+        verify(auditLogRepository, times(2)).save(auditCaptor.capture());
+        AuditLogEntity failureLog = auditCaptor.getAllValues().get(1);
+        assertThat(failureLog.getStatusCode()).isEqualTo(504);
+        assertThat(failureLog.isAbstained()).isTrue();
+        assertThat(failureLog.getSession()).isSameAs(session);
+        assertThat(failureLog.getQueryText()).isEqualTo("Timed out");
+
+        // 3. Rate limit fallback without ChatTurnPersistenceRepository
+        AuditLogService noTurnRepoService = new AuditLogService(
+            chatSessionRepository,
+            chatMessageRepository,
+            userRepository,
+            departmentRepository,
+            auditLogRepository,
+            null,
+            transactionTemplate,
+            new VirtualThreadTaskExecutor(IngestionAsyncConfig.AUDIT_VIRTUAL_THREAD_PREFIX)
+        );
+        when(userRepository.existsById(USER_ID)).thenReturn(true);
+        when(departmentRepository.existsById(DEPT_ID)).thenReturn(false);
+        noTurnRepoService.recordRateLimitRejectionAsync(new AuditLogService.RateLimitAuditPayload(
+            USER_ID, DEPT_ID, "RATE_LIMIT:UPLOAD", -1L, "127.0.0.1", null
+        )).join();
+        ArgumentCaptor<AuditLogEntity> rateLimitCaptor = ArgumentCaptor.forClass(AuditLogEntity.class);
+        verify(auditLogRepository, times(3)).save(rateLimitCaptor.capture());
+        AuditLogEntity rateLimitLog = rateLimitCaptor.getAllValues().get(2);
+        assertThat(rateLimitLog.getActionType()).isEqualTo(AuditActionType.RATE_LIMITED);
+        assertThat(rateLimitLog.getStatusCode()).isEqualTo(429);
+        assertThat(rateLimitLog.getDepartment()).isNull();
+        assertThat(rateLimitLog.getLatencyMs()).isZero();
+
+        // 4. Non-CTE turn-1 fallback (turnRepository == null) + awaitTurnPersistence Error branch
+        when(chatSessionRepository.save(any(ChatSessionEntity.class))).thenAnswer(inv -> {
+            ChatSessionEntity s = inv.getArgument(0);
+            s.setId(UUID.randomUUID());
+            return s;
+        });
+        when(chatMessageRepository.save(any(ChatMessageEntity.class))).thenAnswer(inv -> {
+            ChatMessageEntity m = inv.getArgument(0);
+            m.setId(UUID.randomUUID());
+            return m;
+        });
+        AuditLogService.PersistedTurnResult fallbackTurn = noTurnRepoService.recordCompletedTurnSync(
+            new AuditLogService.CompletedChatTurnPayload(
+                USER_ID, DEPT_ID, null, " ", "Q?", null, "A", List.of(), false, "groq", CacheTier.NONE, 5, 5, 10L, "127.0.0.1", null, true
+            )
+        );
+        assertThat(fallbackTurn.sessionId()).isNotNull();
+
+        CompletableFuture<AuditLogService.PersistedTurnResult> errorFuture = new CompletableFuture<>();
+        errorFuture.completeExceptionally(new AssertionError("fatal"));
+        assertThatThrownBy(() -> AuditLogService.awaitTurnPersistence(errorFuture))
+            .isInstanceOf(AssertionError.class);
+
+        CompletableFuture<AuditLogService.PersistedTurnResult> checkedFuture = new CompletableFuture<>();
+        checkedFuture.completeExceptionally(new Exception("checked"));
+        assertThatThrownBy(() -> AuditLogService.awaitTurnPersistence(checkedFuture))
+            .isInstanceOf(IllegalStateException.class);
+    }
+
     private static final class TrackingTransactionManager extends AbstractPlatformTransactionManager {
 
         final AtomicInteger commitCount = new AtomicInteger();

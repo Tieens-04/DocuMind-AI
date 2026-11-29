@@ -190,6 +190,63 @@ class QueryContextualizerServiceTest {
     }
 
     @Test
+    void coversCodeFenceCurlyQuotesLabelStrippingSurrogateTruncationTokenFallbackAndGeminiConfigGuards() {
+        List<ChatMessageEntity> history = List.of(
+            message(MessageRole.USER, "Chính sách A\uD83D\uDE00" + "x".repeat(20), false),
+            message(MessageRole.ASSISTANT, null, false)
+        );
+        RagProperties smallMsgProps = new RagProperties(
+            RagProperties.RetrievalProperties.defaults(),
+            RagProperties.LlmProperties.defaults(),
+            new RagProperties.MemoryProperties(6, 100, 80)
+        );
+        QueryContextualizerService service = createService("AIza-live-test-key", smallMsgProps);
+
+        String fencedWithCurlyQuotes = "```text\n\uFEFF“Câu hỏi độc lập: 'Chính sách A?'\u00AD”\n```";
+        when(groqChatModel.call(any(Prompt.class))).thenReturn(chatResponse(fencedWithCurlyQuotes, 10, 5));
+        QueryContextualizerService.ContextualizedQuery fencedResult =
+            service.contextualize("Thế còn mục B?", history);
+        assertThat(fencedResult.wasRewritten()).isTrue();
+        assertThat(fencedResult.effectiveQuery()).isEqualTo("Chính sách A?");
+
+        when(groqChatModel.call(any(Prompt.class))).thenReturn(new ChatResponse(List.of()));
+        when(geminiChatModel.call(any(Prompt.class)))
+            .thenReturn(new ChatResponse(List.of(new Generation(new AssistantMessage("Câu hỏi từ Gemini?")))));
+        QueryContextualizerService.ContextualizedQuery emptyUsageResult =
+            service.contextualize("Còn chi tiết?", history);
+        assertThat(emptyUsageResult.effectiveQuery()).isEqualTo("Câu hỏi từ Gemini?");
+        assertThat(emptyUsageResult.promptTokens()).isZero();
+
+        assertThat(QueryContextualizerService.truncateSafe(null, 5)).isEmpty();
+        assertThat(QueryContextualizerService.truncateSafe("ngắn", 10)).isEqualTo("ngắn");
+        String withEmoji = "1234\uD83D\uDE0067";
+        assertThat(QueryContextualizerService.truncateSafe(withEmoji, 5)).isEqualTo("1234...");
+        assertThat(QueryContextualizerService.extractTokenCounts(null))
+            .isEqualTo(new QueryContextualizerService.TokenCounts(0, 0));
+
+        RagProperties fallbackDisabled = new RagProperties(
+            RagProperties.RetrievalProperties.defaults(),
+            new RagProperties.LlmProperties(4000, false)
+        );
+        assertThat(QueryContextualizerService.isGeminiConfigured(fallbackDisabled, providerOf(geminiChatClient), aiProperties()))
+            .isFalse();
+        assertThat(QueryContextualizerService.isGeminiConfigured(RagProperties.defaults(), providerOf(null), aiProperties()))
+            .isFalse();
+        assertThat(QueryContextualizerService.isGeminiConfigured(RagProperties.defaults(), providerOf(geminiChatClient), null))
+            .isFalse();
+    }
+
+    private static AiProperties aiProperties() {
+        return new AiProperties(new AiProperties.GeminiProperties(
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            "/chat/completions",
+            "AIza-live-test-key",
+            "gemini-3.5-flash",
+            0.1d
+        ));
+    }
+
+    @Test
     void contextualizeFailsOpenToOriginalQuestionOnProviderOutageRefusalBlankOrOversizedOutput() {
         List<ChatMessageEntity> history = List.of(
             message(MessageRole.USER, "Chính sách làm việc từ xa?", false),

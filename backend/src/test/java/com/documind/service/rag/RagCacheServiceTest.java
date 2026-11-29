@@ -159,6 +159,30 @@ class RagCacheServiceTest {
         assertThatThrownBy(() -> new RagProperties.CacheProperties(
             true, Duration.ofMinutes(30), Duration.ofHours(24), Double.NaN, Duration.ofHours(24)
         )).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RagProperties.CacheProperties(
+            true, null, Duration.ofHours(24), 0.94d, Duration.ofHours(24), 1024, 10
+        )).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RagProperties.CacheProperties(
+            true, Duration.ofMinutes(30), null, 0.94d, Duration.ofHours(24), 1024, 10
+        )).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RagProperties.CacheProperties(
+            true, Duration.ofMinutes(30), Duration.ofHours(24), 0.94d, Duration.ZERO, 1024, 10
+        )).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RagProperties.CacheProperties(
+            true, Duration.ofMinutes(30), Duration.ofHours(24), 0.94d, Duration.ofDays(31), 1024, 10
+        )).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RagProperties.CacheProperties(
+            true, Duration.ofMinutes(30), Duration.ofHours(24), 0.94d, Duration.ofHours(24), 512, 10
+        )).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RagProperties.CacheProperties(
+            true, Duration.ofMinutes(30), Duration.ofHours(24), 0.94d, Duration.ofHours(24), 2_000_000, 10
+        )).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RagProperties.CacheProperties(
+            true, Duration.ofMinutes(30), Duration.ofHours(24), 0.94d, Duration.ofHours(24), 1024, 0
+        )).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RagProperties.CacheProperties(
+            true, Duration.ofMinutes(30), Duration.ofHours(24), 0.94d, Duration.ofHours(24), 1024, 200_000
+        )).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
@@ -549,6 +573,122 @@ class RagCacheServiceTest {
         )).doesNotThrowAnyException();
     }
 
+    @Test
+    void coversDisabledCacheL2MissFallbackPublishGuardsAndMonotonicSyncEdgeCases() {
+        RbacVectorScope scope = employeeScope(HR_DEPT_ID);
+        RagProperties disabledProps = new RagProperties(
+            RagProperties.RetrievalProperties.defaults(),
+            RagProperties.LlmProperties.defaults(),
+            RagProperties.MemoryProperties.defaults(),
+            RagProperties.SseProperties.defaults(),
+            new RagProperties.CacheProperties(false, Duration.ofMinutes(5), Duration.ofHours(1), 0.94d, Duration.ofHours(1))
+        );
+        RagCacheService disabledService = new RagCacheService(
+            redisTemplate, departmentRepository, documentRepository,
+            mock(SemanticCacheVectorRepository.class), embeddingModel,
+            previewTokenService, objectMapper, disabledProps, fixedClock
+        );
+        assertThat(disabledService.lookupL1(scope, "Q?", List.of(), null).isHit()).isFalse();
+        assertThat(disabledService.lookupL2(scope, "Q?", 1L, 0L).isHit()).isFalse();
+        disabledService.publishIfCurrent(scope, 1L, "Q?", null, List.of(), unitVector(), "Ans", List.of(), false, "groq");
+
+        // L2 misses on: embedding exception, empty embedding, L2 repo exception, expired entry, version drift
+        SemanticCacheVectorRepository l2Repo = mock(SemanticCacheVectorRepository.class);
+        RagCacheService l2Service = new RagCacheService(
+            redisTemplate, departmentRepository, documentRepository,
+            l2Repo, embeddingModel, previewTokenService, objectMapper, ragProperties, fixedClock
+        );
+        when(embeddingModel.embed("err-q")).thenThrow(new RuntimeException("Ollama down"));
+        assertThat(l2Service.lookupL2(scope, "err-q", 1L, 0L).isHit()).isFalse();
+
+        when(embeddingModel.embed("empty-vec")).thenReturn(new float[0]);
+        assertThat(l2Service.lookupL2(scope, "empty-vec", 1L, 0L).isHit()).isFalse();
+
+        when(embeddingModel.embed("db-err")).thenReturn(unitVector());
+        org.mockito.Mockito.doThrow(new DataAccessResourceFailureException("pgvector timeout"))
+            .when(l2Repo).findBestMatchWithoutIncrement(eq(scope.cacheScopeKey()), eq(1L), any(float[].class), eq(0.94d));
+        assertThat(l2Service.lookupL2(scope, "db-err", 1L, 0L).isHit()).isFalse();
+
+        // Expired L2 entry -> cache miss
+        SemanticCacheEntry expiredEntry = new SemanticCacheEntry(
+            UUID.randomUUID(), scope.cacheScopeKey(), 1L, "h", "exp-q", "ans",
+            List.of(new CitationPayload(DOC_ID, 1, "hr.pdf", 1, null, 0.95d, "txt")),
+            "groq", 0.98d, OffsetDateTime.ofInstant(FIXED_NOW.minusSeconds(10), ZoneOffset.UTC)
+        );
+        when(embeddingModel.embed("exp-q")).thenReturn(unitVector());
+        org.mockito.Mockito.doReturn(Optional.of(expiredEntry))
+            .when(l2Repo).findBestMatchWithoutIncrement(eq(scope.cacheScopeKey()), eq(1L), any(float[].class), eq(0.94d));
+        assertThat(l2Service.lookupL2(scope, "exp-q", 1L, 0L).isHit()).isFalse();
+
+        // L2 version drift between lookup and authoritative check -> miss
+        SemanticCacheEntry validEntry = new SemanticCacheEntry(
+            UUID.randomUUID(), scope.cacheScopeKey(), 1L, "h", "drift-q", "ans",
+            List.of(new CitationPayload(DOC_ID, 1, "hr.pdf", 1, null, 0.95d, "txt")),
+            "groq", 0.98d, OffsetDateTime.ofInstant(FIXED_NOW.plus(Duration.ofHours(1)), ZoneOffset.UTC)
+        );
+        when(embeddingModel.embed("drift-q")).thenReturn(unitVector());
+        org.mockito.Mockito.doReturn(Optional.of(validEntry))
+            .when(l2Repo).findBestMatchWithoutIncrement(eq(scope.cacheScopeKey()), eq(1L), any(float[].class), eq(0.94d));
+        when(departmentRepository.findCacheVersionById(HR_DEPT_ID)).thenReturn(Optional.of(2L));
+        assertThat(l2Service.lookupL2(scope, "drift-q", 1L, 0L).isHit()).isFalse();
+
+        // publishIfCurrent contextual history & invalid citation / stale version guards
+        when(departmentRepository.findCacheVersionById(HR_DEPT_ID)).thenReturn(Optional.of(1L));
+        CitationDto validCit = new CitationDto(DOC_ID, 1, "hr.pdf", 1, null, 0.9d, "txt", "http://p");
+        List<ChatMessageEntity> history = List.of(historyMsg(MessageRole.USER, "prev", false));
+        service.publishIfCurrent(scope, 1L, "ctx-q", "rewritten", history, null, "ans", List.of(validCit), false, "groq");
+        verify(redisTemplate).execute(
+            any(RedisScript.class),
+            org.mockito.ArgumentMatchers.<List<String>>argThat(keys -> keys != null && keys.size() == 2 && keys.get(1).contains(":ctx:v1:")),
+            any(String.class), any(String.class), any(String.class), any(String.class)
+        );
+
+        // No-op guards for monotonic sync & post-commit scheduling
+        service.schedulePostCommitSyncForDepartments(null);
+        service.schedulePostCommitSyncForDepartments(List.of());
+        service.schedulePostCommitSyncForDepartments(java.util.Collections.singletonList(null));
+        service.schedulePostCommitDeleteDepartmentVersionKey(null);
+        service.syncVersionKeyMonotonic(null, 1L);
+        service.syncVersionKeyMonotonic("k", 0L);
+        service.syncVersionKeysMonotonic(null);
+        service.syncVersionKeysMonotonic(java.util.Collections.emptyMap());
+        assertThat(RagCacheService.normalizeQueryForCache(null)).isEmpty();
+    }
+
+    @Test
+    void handlesPublishGuardsL2WriteFailuresAndCorruptL1PayloadsGracefully() {
+        RbacVectorScope scope = employeeScope(HR_DEPT_ID);
+        CitationDto validCitation = new CitationDto(DOC_ID, 1, "hr.pdf", 1, null, 0.9d, "excerpt", "http://u");
+
+        // Guard short-circuits: null scope, capturedVersion < 1, blank question/answer, invalid citation element
+        service.publishIfCurrent(null, 1L, "q", null, List.of(), null, "ans", List.of(validCitation), false, RagConstants.PROVIDER_GROQ);
+        service.publishIfCurrent(scope, 0L, "q", null, List.of(), null, "ans", List.of(validCitation), false, RagConstants.PROVIDER_GROQ);
+        service.publishIfCurrent(scope, 1L, "   ", null, List.of(), null, "ans", List.of(validCitation), false, RagConstants.PROVIDER_GROQ);
+        service.publishIfCurrent(scope, 1L, "q", null, List.of(), null, "   ", List.of(validCitation), false, RagConstants.PROVIDER_GROQ);
+        when(departmentRepository.findCacheVersionById(HR_DEPT_ID)).thenReturn(Optional.of(1L));
+        CitationDto badCitation = new CitationDto(DOC_ID, 0, "hr.pdf", 1, null, 0.9d, "excerpt", "http://u");
+        service.publishIfCurrent(scope, 1L, "q", null, List.of(), null, "ans", List.of(badCitation), false, RagConstants.PROVIDER_GROQ);
+        verifyNoInteractions(semanticCacheRepository);
+
+        // EmbeddingModel throws during L2 persistence -> degrades cleanly without failing caller
+        when(embeddingModel.embed(anyString())).thenThrow(new RuntimeException("embed fail"));
+        service.publishIfCurrent(scope, 1L, "Câu hỏi mới?", null, List.of(), null, "Trả lời mới.", List.of(validCitation), false, RagConstants.PROVIDER_GROQ);
+
+        // L2 repository save throws -> caught cleanly while L1 still writes
+        org.mockito.Mockito.doThrow(new RuntimeException("pgvector down")).when(semanticCacheRepository)
+            .save(anyString(), anyLong(), anyString(), anyString(), any(), anyString(), anyList(), anyString(), any());
+        service.publishIfCurrent(scope, 1L, "Câu hỏi lỗi L2?", null, List.of(), unitVector(), "Trả lời.", List.of(validCitation), false, RagConstants.PROVIDER_GROQ);
+        verify(semanticCacheRepository).save(anyString(), eq(1L), anyString(), eq("Câu hỏi lỗi L2?"), any(), anyString(), anyList(), anyString(), any());
+
+        // Corrupt JSON in L1 -> discarded cleanly as cache miss
+        org.mockito.Mockito.reset(embeddingModel);
+        when(embeddingModel.embed("Câu hỏi corrupt?")).thenReturn(unitVector());
+        when(valueOps.multiGet(anyList())).thenReturn(Arrays.asList("1", "{corrupt-json"));
+        when(semanticCacheRepository.findBestMatchWithoutIncrement(anyString(), anyLong(), any(), anyDouble()))
+            .thenReturn(Optional.empty());
+        assertThat(service.lookup(scope, "Câu hỏi corrupt?", List.of()).isHit()).isFalse();
+    }
+
     private static RbacVectorScope employeeScope(UUID deptId) {
         CallerContext caller = new CallerContext(HR_USER_ID, deptId, Role.STANDARD_EMPLOYEE, "127.0.0.1");
         return new RbacVectorScope(
@@ -627,5 +767,89 @@ class RagCacheServiceTest {
         @Override
         protected void doRollback(DefaultTransactionStatus status) {
         }
+    }
+
+    @Test
+    void validatesRagPropertiesBoundsAndRbacVectorScopeBranches() {
+        RagProperties defaulted = new RagProperties(null, null, null, null, null);
+        assertThat(defaulted.retrieval().topK()).isEqualTo(RagProperties.DEFAULT_TOP_K);
+        assertThat(defaulted.llm().maxQuestionChars()).isEqualTo(RagProperties.DEFAULT_MAX_QUESTION_CHARS);
+        assertThat(defaulted.memory().historyWindowSize()).isEqualTo(RagProperties.DEFAULT_HISTORY_WINDOW_SIZE);
+        assertThat(defaulted.sse().timeout()).isEqualTo(RagProperties.DEFAULT_SSE_TIMEOUT);
+        assertThat(defaulted.cache().enabled()).isTrue();
+
+        assertThatThrownBy(() -> new RagProperties.RetrievalProperties(0, 0.5d, 2, 500))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RagProperties.RetrievalProperties(21, 0.5d, 2, 500))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RagProperties.RetrievalProperties(5, Double.NaN, 2, 500))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RagProperties.RetrievalProperties(5, 1.1d, 2, 500))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RagProperties.RetrievalProperties(5, 0.5d, 0, 500))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RagProperties.RetrievalProperties(5, 0.5d, 6, 500))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RagProperties.RetrievalProperties(5, 0.5d, 2, 49))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RagProperties.RetrievalProperties(5, 0.5d, 2, 4001))
+            .isInstanceOf(IllegalArgumentException.class);
+
+        assertThatThrownBy(() -> new RagProperties.LlmProperties(9, true))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RagProperties.LlmProperties(16001, true))
+            .isInstanceOf(IllegalArgumentException.class);
+
+        assertThatThrownBy(() -> new RagProperties.SseProperties(null))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RagProperties.SseProperties(Duration.ofMillis(10)))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RagProperties.SseProperties(Duration.ofMinutes(11)))
+            .isInstanceOf(IllegalArgumentException.class);
+
+        assertThatThrownBy(() -> new RagProperties.CacheProperties(
+            true, Duration.ofDays(8), Duration.ofHours(1), 0.94d, Duration.ofHours(1), 2048, 10
+        )).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RagProperties.CacheProperties(
+            true, Duration.ofMinutes(5), Duration.ZERO, 0.94d, Duration.ofHours(1), 2048, 10
+        )).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RagProperties.CacheProperties(
+            true, Duration.ofMinutes(5), Duration.ofHours(1), 0.49d, Duration.ofHours(1), 2048, 10
+        )).isInstanceOf(IllegalArgumentException.class);
+
+        RbacVectorScope empScope = employeeScope(HR_DEPT_ID);
+        assertThat(empScope.allows(null, AccessLevel.PUBLIC)).isFalse();
+        assertThat(empScope.allows(HR_DEPT_ID, null)).isFalse();
+        assertThat(empScope.allows(HR_DEPT_ID, AccessLevel.DEPARTMENT)).isTrue();
+        assertThat(empScope.allows(HR_DEPT_ID, AccessLevel.CONFIDENTIAL)).isFalse();
+        assertThat(empScope.allows(IT_DEPT_ID, AccessLevel.DEPARTMENT)).isFalse();
+        empScope.assertAllAuthorized(null);
+        empScope.assertAllAuthorized(List.of());
+        assertThatThrownBy(() -> empScope.assertAllAuthorized(java.util.Collections.singletonList(null)))
+            .isInstanceOf(com.documind.exception.DocumentAccessDeniedException.class);
+
+        RbacVectorScope globalAdmin = globalAdminScope();
+        assertThat(globalAdmin.cacheScopeKey()).isEqualTo("ADMIN:GLOBAL");
+        assertThat(globalAdmin.allows(HR_DEPT_ID, AccessLevel.CONFIDENTIAL)).isTrue();
+
+        CallerContext adminDeptCaller = new CallerContext(ADMIN_USER_ID, IT_DEPT_ID, Role.SYSTEM_ADMIN, "127.0.0.1");
+        RbacVectorScope deptScopedAdmin = new RbacVectorScope(
+            adminDeptCaller,
+            HR_DEPT_ID,
+            RbacVectorFilterFactory.buildFilterExpression(adminDeptCaller, HR_DEPT_ID),
+            RbacVectorFilterFactory.buildCacheScopeKey(adminDeptCaller, HR_DEPT_ID)
+        );
+        assertThat(deptScopedAdmin.allows(HR_DEPT_ID, AccessLevel.CONFIDENTIAL)).isTrue();
+        assertThat(deptScopedAdmin.allows(IT_DEPT_ID, AccessLevel.PUBLIC)).isFalse();
+
+        assertThatThrownBy(() -> new RbacVectorScope(
+            empScope.caller(), null, empScope.filterExpression(), "  "
+        )).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RbacVectorScope(
+            new CallerContext(HR_USER_ID, null, Role.STANDARD_EMPLOYEE, "127.0.0.1"),
+            null,
+            empScope.filterExpression(),
+            "PUBLIC"
+        )).isInstanceOf(IllegalArgumentException.class);
     }
 }

@@ -148,4 +148,24 @@ class HashingBoundedInputStreamTest {
         var accessDenied = new DocumentAccessDeniedException("Cross-department access denied");
         assertThat(accessDenied.getMessage()).isEqualTo("Cross-department access denied");
     }
+
+    @Test
+    void handlesZeroLengthReadsEofNonPositiveSkipAndNegativeBound() throws IOException {
+        assertThatThrownBy(() -> new HashingBoundedInputStream(new ByteArrayInputStream(new byte[]{1}), -1L))
+            .isInstanceOf(IllegalArgumentException.class);
+
+        byte[] payload = new byte[]{10, 20, 30};
+        try (var stream = new HashingBoundedInputStream(new ByteArrayInputStream(payload), 10L)) {
+            byte[] buf = new byte[4];
+            assertThat(stream.read(buf, 0, 0)).isZero();
+            assertThat(stream.skip(0L)).isZero();
+            assertThat(stream.skip(-5L)).isZero();
+            stream.mark(8);
+
+            assertThat(stream.skip(10L)).isEqualTo(3L);
+            assertThat(stream.read()).isEqualTo(-1);
+            assertThat(stream.read(buf, 0, buf.length)).isEqualTo(-1);
+            assertThat(stream.bytesRead()).isEqualTo(3L);
+        }
+    }
 }

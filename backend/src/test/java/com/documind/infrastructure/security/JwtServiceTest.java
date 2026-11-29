@@ -217,6 +217,79 @@ class JwtServiceTest {
                 .isEqualTo(InvalidTokenException.CODE_INVALID_TOKEN));
     }
 
+    @Test
+    void rejectsInvalidConfiguredDurationsAndMissingRequiredClaimsInSignedJwt() {
+        assertThatThrownBy(() -> new JwtService(
+            new JwtProperties(STRONG_TEST_SECRET, "documind-ai", Duration.ZERO, Duration.ofDays(7)),
+            new MockEnvironment()
+        )).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> new JwtService(
+            new JwtProperties(STRONG_TEST_SECRET, "documind-ai", Duration.ofMinutes(15), Duration.ZERO),
+            new MockEnvironment()
+        )).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> new JwtService(
+            new JwtProperties("   ", "documind-ai", Duration.ofMinutes(15), Duration.ofDays(7)),
+            new MockEnvironment()
+        )).isInstanceOf(IllegalStateException.class);
+
+        Clock clock = Clock.fixed(FIXED_NOW, ZoneOffset.UTC);
+        JwtService jwtService = new JwtService(
+            new JwtProperties(STRONG_TEST_SECRET, "documind-ai", Duration.ofMinutes(15), Duration.ofDays(7)),
+            new MockEnvironment(),
+            clock
+        );
+        javax.crypto.SecretKey key = io.jsonwebtoken.security.Keys.hmacShaKeyFor(
+            STRONG_TEST_SECRET.getBytes(StandardCharsets.UTF_8)
+        );
+        java.util.Date now = java.util.Date.from(FIXED_NOW);
+        java.util.Date exp = java.util.Date.from(FIXED_NOW.plusSeconds(300));
+
+        // Token missing iat/exp timestamps
+        String noTimestamps = io.jsonwebtoken.Jwts.builder()
+            .id(UUID.randomUUID().toString())
+            .issuer("documind-ai")
+            .subject(UUID.randomUUID().toString())
+            .claim("deptId", UUID.randomUUID().toString())
+            .claim("email", "a@b.com")
+            .claim("fullName", "A")
+            .claim("role", "STANDARD_EMPLOYEE")
+            .signWith(key)
+            .compact();
+        assertInvalidToken(jwtService, noTimestamps);
+
+        // Token with invalid role and without sid/iatMs fallback
+        String invalidRole = io.jsonwebtoken.Jwts.builder()
+            .id(UUID.randomUUID().toString())
+            .issuer("documind-ai")
+            .subject(UUID.randomUUID().toString())
+            .issuedAt(now)
+            .expiration(exp)
+            .claim("deptId", UUID.randomUUID().toString())
+            .claim("email", "a@b.com")
+            .claim("fullName", "A")
+            .claim("role", "NOT_A_ROLE")
+            .signWith(key)
+            .compact();
+        assertInvalidToken(jwtService, invalidRole);
+
+        // Token without sid and without iatMs still parses using standard iat
+        String minimalValid = io.jsonwebtoken.Jwts.builder()
+            .id(UUID.randomUUID().toString())
+            .issuer("documind-ai")
+            .subject(UUID.randomUUID().toString())
+            .issuedAt(now)
+            .expiration(exp)
+            .claim("deptId", UUID.randomUUID().toString())
+            .claim("email", "a@b.com")
+            .claim("fullName", "A")
+            .claim("role", "STANDARD_EMPLOYEE")
+            .signWith(key)
+            .compact();
+        AuthenticatedTokenClaims parsed = jwtService.parseAndValidateAccessToken(minimalValid);
+        assertThat(parsed.sessionId()).isNull();
+        assertThat(parsed.issuedAt()).isEqualTo(FIXED_NOW);
+    }
+
     private static UserEntity buildUser(UUID userId, UUID deptId, String email, String fullName, Role role) {
         DepartmentEntity department = new DepartmentEntity();
         department.setId(deptId);

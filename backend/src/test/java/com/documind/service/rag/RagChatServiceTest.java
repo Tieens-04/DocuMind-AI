@@ -865,6 +865,49 @@ class RagChatServiceTest {
         return entity;
     }
 
+    @Test
+    void coversPromptHistoryFilteringOverlengthValidationProviderBlankFailoverAndOllamaRetrievalError() {
+        RagChatService service = createService("unconfigured-api-key", ragProperties);
+        CallerContext caller = new CallerContext(HR_USER_ID, HR_DEPT_ID, Role.STANDARD_EMPLOYEE, "127.0.0.1");
+        setJwtPrincipal(caller);
+
+        // Over-length question -> InvalidChatRequestException
+        String tooLong = "a".repeat(RagProperties.DEFAULT_MAX_QUESTION_CHARS + 1);
+        assertThatThrownBy(() -> service.normalizeAndValidateQuestion(tooLong))
+            .isInstanceOf(com.documind.exception.InvalidChatRequestException.class);
+
+        // Vector retrieval provider failure (RestClientException) -> wraps into LlmProviderException(PROVIDER_OLLAMA)
+        when(vectorRetrievalService.retrieve(eq("Lỗi embedding?"), any(RbacVectorScope.class)))
+            .thenThrow(new org.springframework.web.client.RestClientException("Ollama offline"));
+        assertThatThrownBy(() -> service.ask("Lỗi embedding?", caller))
+            .isInstanceOf(LlmProviderException.class);
+
+        // Primary LLM returns blank answer with no Gemini failover -> LlmProviderException
+        RetrievedChunk chunk = sampleChunk(HR_DEPT_ID, AccessLevel.DEPARTMENT, "policy.pdf", 1, "Nội dung.");
+        when(vectorRetrievalService.retrieve(eq("Câu hỏi hợp lệ?"), any(RbacVectorScope.class)))
+            .thenReturn(List.of(chunk));
+        when(groqChatModel.call(any(Prompt.class)))
+            .thenReturn(chatResponse("   ", 0, 0));
+        assertThatThrownBy(() -> service.ask("Câu hỏi hợp lệ?", caller))
+            .isInstanceOf(LlmProviderException.class);
+
+        // buildAnswerPrompt strips leading orphan ASSISTANT turn, null/blank entries, and uses non-rewritten query cleanly
+        List<ChatMessageEntity> oddHistory = java.util.Arrays.asList(
+            null,
+            chatMsg(MessageRole.ASSISTANT, "Orphan leading assistant turn", false),
+            chatMsg(MessageRole.USER, "   ", false),
+            chatMsg(MessageRole.USER, "Hỏi hợp lệ 1", false),
+            chatMsg(MessageRole.ASSISTANT, "Đáp hợp lệ 1", false)
+        );
+        Prompt built = service.buildAnswerPrompt(
+            new SystemMessage("Sys"),
+            oddHistory,
+            "Hỏi tiếp",
+            QueryContextualizerService.ContextualizedQuery.skipped("Hỏi tiếp")
+        );
+        assertThat(built.getInstructions()).hasSize(4); // Sys + Hỏi hợp lệ 1 + Đáp hợp lệ 1 + Hỏi tiếp
+    }
+
     private RagChatService createService(String geminiApiKey, RagProperties props) {
         AiProperties aiProperties = new AiProperties(new AiProperties.GeminiProperties(
             "https://generativelanguage.googleapis.com/v1beta/openai",

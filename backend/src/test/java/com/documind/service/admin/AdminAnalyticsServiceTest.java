@@ -203,6 +203,60 @@ class AdminAnalyticsServiceTest {
         verify(auditLogRepository).findAll(any(Specification.class), any(Pageable.class));
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void coversNullProjectionDefaultsStatusCodeValidationAndAuditLogSpecificationFilters() {
+        when(auditLogRepository.aggregateSummary(any(), any())).thenReturn(null);
+        AdminAnalyticsSummaryResponse nullSummary = service.getSummary(null, null, ADMIN_ID);
+        assertThat(nullSummary.successfulQueries()).isZero();
+        assertThat(nullSummary.averageLatencyMs()).isEqualByComparingTo(new BigDecimal("0.00"));
+
+        AuditLogRepository.DepartmentTokenUsageProjection zeroProj = mockDeptProjection(IT_DEPT_ID, "IT", "IT", 0L, 0L, 0L, 0L);
+        when(auditLogRepository.aggregateTokenUsageByDepartment(any(), any())).thenReturn(List.of(zeroProj));
+        assertThat(service.getTokenUsageByDepartment(null, null, ADMIN_ID).items().getFirst().cacheHitRatioPercent())
+            .isEqualByComparingTo(new BigDecimal("0.00"));
+
+        assertThatThrownBy(() -> service.listAuditLogs(null, null, null, null, null, 99, null, 0, 20, ADMIN_ID))
+            .isInstanceOf(InvalidAdminRequestException.class);
+
+        when(auditLogRepository.findAll(any(Specification.class), any(Pageable.class)))
+            .thenAnswer(inv -> {
+                Specification<AuditLogEntity> spec = inv.getArgument(0);
+                jakarta.persistence.criteria.Root<AuditLogEntity> root = mock(jakarta.persistence.criteria.Root.class, org.mockito.Mockito.RETURNS_DEEP_STUBS);
+                jakarta.persistence.criteria.CriteriaQuery<?> cq = mock(jakarta.persistence.criteria.CriteriaQuery.class);
+                jakarta.persistence.criteria.CriteriaBuilder cb = mock(jakarta.persistence.criteria.CriteriaBuilder.class, org.mockito.Mockito.RETURNS_DEEP_STUBS);
+                spec.toPredicate(root, cq, cb);
+                org.mockito.ArgumentCaptor<jakarta.persistence.criteria.Predicate[]> predCaptor =
+                    org.mockito.ArgumentCaptor.forClass(jakarta.persistence.criteria.Predicate[].class);
+                verify(cb).greaterThanOrEqualTo(any(), any(OffsetDateTime.class));
+                verify(cb).lessThan(any(), any(OffsetDateTime.class));
+                verify(cb).and(predCaptor.capture());
+                assertThat(predCaptor.getValue().length).isIn(2, 7);
+                if (predCaptor.getValue().length == 7) {
+                    verify(cb, org.mockito.Mockito.times(5)).equal(any(jakarta.persistence.criteria.Expression.class), any(Object.class));
+                } else {
+                    verify(cb, org.mockito.Mockito.never()).equal(any(jakarta.persistence.criteria.Expression.class), any(Object.class));
+                }
+                return new PageImpl<>(List.of());
+            });
+        PageResponse<com.documind.controller.dto.admin.AdminAuditLogItemResponse> unfiltered =
+            service.listAuditLogs(null, null, null, null, null, null, null, 0, 20, ADMIN_ID);
+        assertThat(unfiltered.items()).isEmpty();
+        PageResponse<com.documind.controller.dto.admin.AdminAuditLogItemResponse> filtered = service.listAuditLogs(
+            OffsetDateTime.parse("2026-11-20T00:00:00Z"),
+            OffsetDateTime.parse("2026-11-24T00:00:00Z"),
+            AuditActionType.CHAT_QUERY,
+            IT_DEPT_ID,
+            ADMIN_ID,
+            200,
+            true,
+            0,
+            20,
+            ADMIN_ID
+        );
+        assertThat(filtered.items()).isEmpty();
+    }
+
     private static AuditLogRepository.SummaryProjection mockSummaryProjection(
         long successfulQueries,
         long cacheHits,

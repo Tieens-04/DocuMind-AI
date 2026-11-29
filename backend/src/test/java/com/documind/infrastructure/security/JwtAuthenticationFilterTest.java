@@ -32,6 +32,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
@@ -342,6 +343,70 @@ class JwtAuthenticationFilterTest {
         verify(contextChain).doFilter(contextPathRequest, contextResp);
         assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
         verifyNoInteractions(resolver);
+    }
+
+    @Test
+    void coversPreviewShouldNotFilterNonBearerHeaderAndEmptyBearerBranches() throws Exception {
+        MockHttpServletRequest previewReq = new MockHttpServletRequest("GET", "/documind/api/v1/documents/123/content");
+        previewReq.setContextPath("/documind");
+        previewReq.setServletPath("/api/v1/documents/123/content");
+        assertThat(filter.shouldNotFilter(previewReq)).isTrue();
+
+        assertThat(JwtAuthenticationFilter.isDocumentPreviewContentPath(null, "")).isFalse();
+        assertThat(JwtAuthenticationFilter.isDocumentPreviewContentPath("/api/v1/documents/a/b/content", "")).isFalse();
+        assertThat(JwtAuthenticationFilter.isDocumentPreviewContentPath("/api/v1/documents//content", "")).isFalse();
+        assertThat(JwtAuthenticationFilter.isDocumentPreviewContentPath("/api/v1/other", "")).isFalse();
+
+        // Non-Bearer auth header passes through without touching blacklist
+        MockHttpServletRequest basicReq = new MockHttpServletRequest("GET", "/api/v1/documents");
+        basicReq.addHeader(HttpHeaders.AUTHORIZATION, "Basic dXNlcjpwYXNz");
+        MockHttpServletResponse basicResp = new MockHttpServletResponse();
+        FilterChain basicChain = mock(FilterChain.class);
+        filter.doFilter(basicReq, basicResp, basicChain);
+        verify(basicChain).doFilter(basicReq, basicResp);
+
+        // "Bearer" without token rejects with 401
+        MockHttpServletRequest emptyBearerReq = new MockHttpServletRequest("GET", "/api/v1/documents");
+        emptyBearerReq.addHeader(HttpHeaders.AUTHORIZATION, "Bearer");
+        MockHttpServletResponse emptyBearerResp = new MockHttpServletResponse();
+        FilterChain emptyChain = mock(FilterChain.class);
+        filter.doFilter(emptyBearerReq, emptyBearerResp, emptyChain);
+        verifyNoInteractions(emptyChain);
+        assertThat(emptyBearerResp.getStatus()).isEqualTo(401);
+
+        // Token without sid claim calls 3-arg isTokenRevoked
+        UUID noSidUserId = UUID.randomUUID();
+        UUID noSidDeptId = UUID.randomUUID();
+        String tokenNoSid = io.jsonwebtoken.Jwts.builder()
+            .id(UUID.randomUUID().toString())
+            .issuer("documind-ai")
+            .subject(noSidUserId.toString())
+            .issuedAt(java.util.Date.from(FIXED_NOW))
+            .expiration(java.util.Date.from(FIXED_NOW.plusSeconds(900)))
+            .claim("deptId", noSidDeptId.toString())
+            .claim("email", "nosid@documind.ai")
+            .claim("fullName", "No Sid")
+            .claim("role", Role.STANDARD_EMPLOYEE.name())
+            .claim("iatMs", FIXED_NOW.toEpochMilli())
+            .signWith(io.jsonwebtoken.security.Keys.hmacShaKeyFor(SECRET.getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+            .compact();
+        when(tokenBlacklistService.isTokenRevoked(anyString(), eq(noSidUserId), eq(FIXED_NOW))).thenReturn(false);
+        MockHttpServletRequest noSidReq = new MockHttpServletRequest("GET", "/api/v1/documents");
+        noSidReq.addHeader(HttpHeaders.AUTHORIZATION, "Bearer " + tokenNoSid);
+        MockHttpServletResponse noSidResp = new MockHttpServletResponse();
+        FilterChain noSidChain = mock(FilterChain.class);
+        filter.doFilter(noSidReq, noSidResp, noSidChain);
+        assertThat(noSidResp.getStatus()).isEqualTo(200);
+        verify(tokenBlacklistService).isTokenRevoked(anyString(), eq(noSidUserId), eq(FIXED_NOW));
+        verify(noSidChain).doFilter(noSidReq, noSidResp);
+        assertThat(SecurityContextHolder.getContext().getAuthentication()).isNotNull();
+        SecurityContextHolder.clearContext();
+
+        // Verify ProblemDetailAuthenticationEntryPoint skips committed responses cleanly
+        MockHttpServletResponse committed = new MockHttpServletResponse();
+        committed.setCommitted(true);
+        entryPoint.writeUnauthorized(emptyBearerReq, committed, "INVALID_TOKEN", "Invalid Token", "msg");
+        assertThat(committed.getContentAsString()).isEmpty();
     }
 
     private static UserEntity buildUser(UUID userId, UUID deptId, String email, String fullName, Role role) {

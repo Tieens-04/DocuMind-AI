@@ -172,4 +172,88 @@ class DocumentPreviewTokenServiceTest {
         assertThatThrownBy(() -> previewTokenService.issuePreviewUrl(DOC_ID, 1, caller))
             .isInstanceOf(DocumentAccessDeniedException.class);
     }
+
+    @Test
+    void coversConstructorValidationMissingClaimsWrongHeaderTypeDevFallbackAndTryIssueHelper() {
+        assertThatThrownBy(() -> new DocumentPreviewTokenService(
+            jwtProperties, environment, PreviewBaseUrlResolver.fixed("http://localhost:8081"), Duration.ZERO, Clock.fixed(FIXED_NOW, ZoneOffset.UTC)
+        )).isInstanceOf(IllegalStateException.class);
+
+        assertThatThrownBy(() -> new DocumentPreviewTokenService(
+            new JwtProperties("short", "documind-ai", Duration.ofMinutes(15), Duration.ofDays(7)),
+            environment, PreviewBaseUrlResolver.fixed("http://localhost:8081"), Duration.ofMinutes(15), Clock.fixed(FIXED_NOW, ZoneOffset.UTC)
+        )).isInstanceOf(IllegalStateException.class);
+
+        // tryIssuePreviewBaseUrl null-guards and exception catch
+        CallerContext caller = new CallerContext(USER_ID, HR_DEPT_ID, Role.STANDARD_EMPLOYEE, "127.0.0.1");
+        assertThat(DocumentPreviewTokenService.tryIssuePreviewBaseUrl(null, DOC_ID, 1, caller, null)).isEmpty();
+        assertThat(DocumentPreviewTokenService.tryIssuePreviewBaseUrl(previewTokenService, null, 1, caller, null)).isEmpty();
+        assertThat(DocumentPreviewTokenService.tryIssuePreviewBaseUrl(previewTokenService, DOC_ID, 1, null, null)).isEmpty();
+        // Fails inside tryIssuePreviewBaseUrl when unauthenticated & dev fallback false -> caught and returns empty
+        assertThat(DocumentPreviewTokenService.tryIssuePreviewBaseUrl(previewTokenService, DOC_ID, null, caller, org.slf4j.LoggerFactory.getLogger(DocumentPreviewTokenServiceTest.class))).isEmpty();
+
+        // Dev fallback active allows non-JWT preview token mint and verify
+        MockEnvironment fallbackEnv = new MockEnvironment();
+        fallbackEnv.setActiveProfiles("dev");
+        fallbackEnv.setProperty("documind.security.dev-caller-fallback.enabled", "true");
+        DocumentPreviewTokenService devPreviewService = new DocumentPreviewTokenService(
+            jwtProperties, fallbackEnv, PreviewBaseUrlResolver.fixed("http://localhost:8081"), Duration.ofMinutes(15), Clock.fixed(FIXED_NOW, ZoneOffset.UTC)
+        );
+        DocumentPreviewTokenService.IssuedPreviewUrl devIssued = devPreviewService.issuePreviewUrl(DOC_ID, 1, caller);
+        assertThat(devPreviewService.verifyToken(devIssued.token(), DOC_ID).jwtAuthenticated()).isFalse();
+        // When verified by strict service with fallback=false, non-JWT token is rejected
+        assertThatThrownBy(() -> previewTokenService.verifyToken(devIssued.token(), DOC_ID))
+            .isInstanceOf(DocumentAccessDeniedException.class);
+
+        // Missing/invalid claims in preview token
+        assertThatThrownBy(() -> previewTokenService.verifyToken("tok", null))
+            .isInstanceOf(DocumentAccessDeniedException.class);
+
+        byte[] derivedKey;
+        try {
+            java.security.MessageDigest sha = java.security.MessageDigest.getInstance("SHA-256");
+            sha.update("documind-preview-v1:".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            derivedKey = sha.digest(SECRET.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+        javax.crypto.SecretKey previewKey = io.jsonwebtoken.security.Keys.hmacShaKeyFor(derivedKey);
+
+        String wrongTyp = io.jsonwebtoken.Jwts.builder()
+            .header().type("wrong_typ").and()
+            .issuer("documind-ai")
+            .claim("docId", DOC_ID.toString())
+            .claim("ver", 1)
+            .claim("role", "STANDARD_EMPLOYEE")
+            .expiration(java.util.Date.from(FIXED_NOW.plusSeconds(300)))
+            .claim("iatMs", FIXED_NOW.toEpochMilli())
+            .signWith(previewKey).compact();
+        assertThatThrownBy(() -> previewTokenService.verifyToken(wrongTyp, DOC_ID))
+            .isInstanceOf(DocumentAccessDeniedException.class);
+
+        String badVersion = io.jsonwebtoken.Jwts.builder()
+            .header().type(DocumentPreviewTokenService.HEADER_TYP_DOC_PREVIEW).and()
+            .issuer("documind-ai")
+            .claim("docId", DOC_ID.toString())
+            .claim("ver", 0)
+            .claim("role", "STANDARD_EMPLOYEE")
+            .expiration(java.util.Date.from(FIXED_NOW.plusSeconds(300)))
+            .claim("iatMs", FIXED_NOW.toEpochMilli())
+            .signWith(previewKey).compact();
+        assertThatThrownBy(() -> previewTokenService.verifyToken(badVersion, DOC_ID))
+            .isInstanceOf(DocumentAccessDeniedException.class);
+
+        String missingSubjectOnJwt = io.jsonwebtoken.Jwts.builder()
+            .header().type(DocumentPreviewTokenService.HEADER_TYP_DOC_PREVIEW).and()
+            .issuer("documind-ai")
+            .claim("docId", DOC_ID.toString())
+            .claim("ver", 1)
+            .claim("role", "STANDARD_EMPLOYEE")
+            .claim("jwt", true)
+            .expiration(java.util.Date.from(FIXED_NOW.plusSeconds(300)))
+            .claim("iatMs", FIXED_NOW.toEpochMilli())
+            .signWith(previewKey).compact();
+        assertThatThrownBy(() -> previewTokenService.verifyToken(missingSubjectOnJwt, DOC_ID))
+            .isInstanceOf(DocumentAccessDeniedException.class);
+    }
 }
