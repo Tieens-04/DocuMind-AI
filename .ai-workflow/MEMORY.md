@@ -26,6 +26,7 @@
 - **Frontend RAM-only access token & single-flight refresh**: Keep `accessToken` in memory and `refreshToken` in `localStorage`; serialize 401 rotation across tabs via `navigator.locks` + macrotask yield + `sessionEpoch`, clearing session only on `401/403` (`frontend/src/lib/auth/token-manager.ts`).
 - **Frontend typed SSE streaming, XSS-safe GFM & live-verified Citation preview**: Stream `/api/v1/chat/stream` via `fetch` + `ReadableStream` (`TextDecoder({ stream: true })`, single-flight `401` retry, `reader.cancel()` in `finally`), strip ASCII control chars/backslashes before `ReactMarkdown` `urlTransform`, and gate `CitationDrawer` links behind live `/preview-url` RBAC verification keyed by citation identity (`frontend/src/lib/api/chat-stream.ts`, `frontend/src/components/chat/citation-drawer.tsx`).
 - **Full-stack Docker hardening & headed E2E**: Keep `frontend/Dockerfile` fail-closed (`ARG NEXT_PUBLIC_DEMO_ACCOUNTS=false`), build backend via `./mvnw` with `MaxRAMPercentage=55.0` + `stop_grace_period: 35s`, and scope Playwright `--headed` assertions to `main ol.max-w-4xl > li` / `table tbody` (`backend/Dockerfile`, `frontend/Dockerfile`, `docker-compose.yml`, `frontend/e2e/milestone3-fullstack.spec.ts`).
+- **Dual JaCoCo coverage gate (>= 75% Line/Branch)**: Enforce `BUNDLE` (`INSTRUCTION/LINE/BRANCH >= 0.75`) plus 13 dot-separated core `PACKAGE` rules (`LINE/BRANCH >= 0.75`) in `backend/pom.xml` excluding only `DocuMindApplication.class` (never exclude `domain/entity/**` or `controller/dto/**`).
 
 ---
 
