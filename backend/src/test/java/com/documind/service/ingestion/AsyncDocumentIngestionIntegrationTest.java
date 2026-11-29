@@ -43,6 +43,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
@@ -507,6 +508,211 @@ class AsyncDocumentIngestionIntegrationTest {
             .containsExactly(50, 15, 15, 15);
         assertThat(departmentRepository.findById(IT_DEPT_ID).orElseThrow().getCacheVersion())
             .isEqualTo(itCacheVersionAfterUpload);
+    }
+
+    @Test
+    void failsCleanlyOnCorruptDocxZipBombInvalidUtf8AndPutReplaceWithEmptyOrCorruptPayload() throws Exception {
+        // 1. Corrupt OOXML ZIP container (.docx passes upload magic header check, then fails async as CORRUPT_DOCUMENT)
+        ResponseEntity<DocumentResponse> corruptDocxResp = uploadMultipart(new UploadSpec(
+            "corrupt-policy.docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            buildCorruptWordOoxmlZipBytes("corrupt-upload"),
+            IT_DEPT_ID,
+            AccessLevel.DEPARTMENT
+        ));
+        assertThat(corruptDocxResp.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
+        UUID corruptDocxId = Objects.requireNonNull(corruptDocxResp.getBody()).id();
+
+        DocumentStatusResponse corruptDocxStatus = awaitTerminalStatus(corruptDocxId, IT_DEPT_ID, Duration.ofSeconds(15));
+        assertThat(corruptDocxStatus.status()).isEqualTo(DocumentStatus.FAILED);
+        assertThat(corruptDocxStatus.chunkCount()).isZero();
+        assertThat(corruptDocxStatus.errorMessage()).startsWith("[CORRUPT_DOCUMENT]");
+        assertThat(chunkVectorRepository.countByDocumentId(corruptDocxId)).isZero();
+
+        // 2. Upload valid .md -> COMPLETED -> PUT empty (400) -> PUT corrupt .docx (202 -> FAILED, v1 S3 object & chunks purged)
+        DocumentResponse validDoc = Objects.requireNonNull(uploadMultipart(new UploadSpec(
+            "valid-guide.md",
+            "text/markdown",
+            "# Chính sách làm việc\n\nNhân viên làm việc từ 08:30 đến 17:30.".getBytes(StandardCharsets.UTF_8),
+            IT_DEPT_ID,
+            AccessLevel.DEPARTMENT
+        )).getBody());
+        DocumentStatusResponse completedV1 = awaitTerminalStatus(validDoc.id(), IT_DEPT_ID, Duration.ofSeconds(15));
+        assertThat(completedV1.status()).isEqualTo(DocumentStatus.COMPLETED);
+        assertThat(chunkVectorRepository.countByDocumentId(validDoc.id())).isPositive();
+
+        String v1StorageKey = documentRepository.findById(validDoc.id()).orElseThrow().getStorageKey();
+        List<String> keysBeforeEmptyPut = listDeptObjectKeys(IT_DEPT_ID);
+        assertThat(keysBeforeEmptyPut).contains(v1StorageKey);
+
+        ResponseEntity<String> emptyPutResp = putMultipart(
+            validDoc.id(),
+            "empty.md",
+            MediaType.TEXT_MARKDOWN_VALUE,
+            new byte[0],
+            IT_DEPT_ID,
+            AccessLevel.DEPARTMENT,
+            String.class
+        );
+        assertThat(emptyPutResp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(listDeptObjectKeys(IT_DEPT_ID)).containsExactlyInAnyOrderElementsOf(keysBeforeEmptyPut);
+        assertThat(chunkVectorRepository.countByDocumentId(validDoc.id())).isPositive();
+
+        ResponseEntity<DocumentResponse> corruptPutResp = putMultipart(
+            validDoc.id(),
+            "broken-v2.docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            buildCorruptWordOoxmlZipBytes("corrupt-put"),
+            IT_DEPT_ID,
+            AccessLevel.DEPARTMENT,
+            DocumentResponse.class
+        );
+        assertThat(corruptPutResp.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
+
+        DocumentStatusResponse failedV2 = awaitTerminalStatus(validDoc.id(), IT_DEPT_ID, Duration.ofSeconds(15));
+        awaitActiveWorkersIdle();
+        assertThat(failedV2.status()).isEqualTo(DocumentStatus.FAILED);
+        assertThat(failedV2.chunkCount()).isZero();
+        assertThat(failedV2.errorMessage()).startsWith("[CORRUPT_DOCUMENT]");
+        assertThat(chunkVectorRepository.countByDocumentId(validDoc.id())).isZero();
+
+        String v2StorageKey = documentRepository.findById(validDoc.id()).orElseThrow().getStorageKey();
+        assertThat(v2StorageKey).isNotEqualTo(v1StorageKey);
+        List<String> keysAfterCorruptPut = listDeptObjectKeys(IT_DEPT_ID);
+        assertThat(keysAfterCorruptPut).doesNotContain(v1StorageKey);
+        assertThat(keysAfterCorruptPut).contains(v2StorageKey);
+        assertThat(keysAfterCorruptPut).hasSameSizeAs(keysBeforeEmptyPut);
+
+        // 3. ZIP-bomb .docx -> passes header upload, then fails async as EXTRACTION_LIMIT_EXCEEDED with 0 chunks
+        ResponseEntity<DocumentResponse> zipBombResp = uploadMultipart(new UploadSpec(
+            "zip-bomb.docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            createDocxBytes("Chương 1", "A".repeat(2_000_000)),
+            IT_DEPT_ID,
+            AccessLevel.DEPARTMENT
+        ));
+        assertThat(zipBombResp.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
+        UUID zipBombId = Objects.requireNonNull(zipBombResp.getBody()).id();
+
+        DocumentStatusResponse zipBombStatus = awaitTerminalStatus(zipBombId, IT_DEPT_ID, Duration.ofSeconds(15));
+        assertThat(zipBombStatus.status()).isEqualTo(DocumentStatus.FAILED);
+        assertThat(zipBombStatus.chunkCount()).isZero();
+        assertThat(zipBombStatus.errorMessage()).startsWith("[EXTRACTION_LIMIT_EXCEEDED]");
+        assertThat(chunkVectorRepository.countByDocumentId(zipBombId)).isZero();
+
+        // 4. Invalid UTF-8 / binary .txt rejected synchronously (415) without leaking S3 object,
+        //    and .md with valid 64 KiB header + trailing null byte fails async as CORRUPT_DOCUMENT with 0 chunks
+        List<String> keysBeforeInvalidTxt = listDeptObjectKeys(IT_DEPT_ID);
+        ResponseEntity<ProblemDetail> invalidTxtResp = uploadMultipartForError(new UploadSpec(
+            "invalid-utf8.txt",
+            MediaType.TEXT_PLAIN_VALUE,
+            new byte[]{(byte) 0xFF, (byte) 0xFE, 0x00, 0x01, (byte) 0x80, (byte) 0x81},
+            IT_DEPT_ID,
+            AccessLevel.DEPARTMENT
+        ));
+        assertThat(invalidTxtResp.getStatusCode()).isEqualTo(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
+        assertThat(listDeptObjectKeys(IT_DEPT_ID)).containsExactlyInAnyOrderElementsOf(keysBeforeInvalidTxt);
+
+        byte[] prefixMd = ("# Chính sách bảo mật\n\n" + "a".repeat(66_000)).getBytes(StandardCharsets.UTF_8);
+        byte[] corruptMdBytes = new byte[prefixMd.length + 2];
+        System.arraycopy(prefixMd, 0, corruptMdBytes, 0, prefixMd.length);
+        corruptMdBytes[prefixMd.length] = (byte) 0xFF;
+        corruptMdBytes[prefixMd.length + 1] = 0x00;
+        ResponseEntity<DocumentResponse> corruptMdResp = uploadMultipart(new UploadSpec(
+            "corrupt-tail.md",
+            "text/markdown",
+            corruptMdBytes,
+            IT_DEPT_ID,
+            AccessLevel.DEPARTMENT
+        ));
+        assertThat(corruptMdResp.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
+        UUID corruptMdId = Objects.requireNonNull(corruptMdResp.getBody()).id();
+
+        DocumentStatusResponse corruptMdStatus = awaitTerminalStatus(corruptMdId, IT_DEPT_ID, Duration.ofSeconds(15));
+        assertThat(corruptMdStatus.status()).isEqualTo(DocumentStatus.FAILED);
+        assertThat(corruptMdStatus.chunkCount()).isZero();
+        assertThat(corruptMdStatus.errorMessage()).startsWith("[CORRUPT_DOCUMENT]");
+        assertThat(chunkVectorRepository.countByDocumentId(corruptMdId)).isZero();
+    }
+
+    private <T> ResponseEntity<T> putMultipart(
+        UUID documentId,
+        String filename,
+        String contentType,
+        byte[] payload,
+        UUID deptId,
+        AccessLevel accessLevel,
+        Class<T> responseType
+    ) {
+        HttpHeaders partHeaders = new HttpHeaders();
+        partHeaders.setContentType(MediaType.parseMediaType(contentType));
+        var body = new org.springframework.util.LinkedMultiValueMap<String, Object>();
+        body.add("file", new HttpEntity<>(new ByteArrayResource(payload) {
+            @Override
+            public String getFilename() {
+                return filename;
+            }
+        }, partHeaders));
+        body.add("accessLevel", accessLevel.name());
+
+        HttpHeaders putHeaders = new HttpHeaders();
+        putHeaders.setContentType(MediaType.MULTIPART_FORM_DATA);
+        putHeaders.set("X-Department-Id", deptId.toString());
+        putHeaders.set("X-User-Role", "DEPARTMENT_MANAGER");
+
+        return restTemplate.exchange(
+            "/api/v1/documents/" + documentId,
+            HttpMethod.PUT,
+            new HttpEntity<>(body, putHeaders),
+            responseType
+        );
+    }
+
+    private ResponseEntity<ProblemDetail> uploadMultipartForError(UploadSpec spec) {
+        HttpHeaders partHeaders = new HttpHeaders();
+        partHeaders.setContentType(MediaType.parseMediaType(spec.mimeType()));
+        ByteArrayResource resource = new ByteArrayResource(spec.content()) {
+            @Override
+            public String getFilename() {
+                return spec.filename();
+            }
+        };
+
+        var body = new org.springframework.util.LinkedMultiValueMap<String, Object>();
+        body.add("file", new HttpEntity<>(resource, partHeaders));
+        body.add("accessLevel", spec.accessLevel().name());
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.MULTIPART_FORM_DATA);
+        headers.set("X-Department-Id", spec.departmentId().toString());
+        headers.set("X-User-Role", "DEPARTMENT_MANAGER");
+
+        return restTemplate.postForEntity(
+            "/api/v1/documents/upload",
+            new HttpEntity<>(body, headers),
+            ProblemDetail.class
+        );
+    }
+
+    private List<String> listDeptObjectKeys(UUID deptId) {
+        return s3Client.listObjectsV2(ListObjectsV2Request.builder()
+                .bucket(storageProperties.bucket())
+                .prefix("departments/" + deptId + "/")
+                .build())
+            .contents()
+            .stream()
+            .map(S3Object::key)
+            .toList();
+    }
+
+    private static byte[] buildCorruptWordOoxmlZipBytes(String salt) throws IOException {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        try (ZipOutputStream zos = new ZipOutputStream(baos, StandardCharsets.UTF_8)) {
+            zos.putNextEntry(new ZipEntry("word/document.xml"));
+            zos.write(("<w:document><!-- " + salt + " --><broken").getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+        }
+        return baos.toByteArray();
     }
 
     @Test

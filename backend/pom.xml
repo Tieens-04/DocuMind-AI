@@ -274,6 +274,41 @@
                                             <value>COVEREDRATIO</value>
                                             <minimum>0.75</minimum>
                                         </limit>
+                                        <limit>
+                                            <counter>BRANCH</counter>
+                                            <value>COVEREDRATIO</value>
+                                            <minimum>0.75</minimum>
+                                        </limit>
+                                    </limits>
+                                </rule>
+                                <rule>
+                                    <element>PACKAGE</element>
+                                    <includes>
+                                        <include>com.documind.service.auth</include>
+                                        <include>com.documind.infrastructure.security</include>
+                                        <include>com.documind.service.document</include>
+                                        <include>com.documind.service.ingestion</include>
+                                        <include>com.documind.infrastructure.storage</include>
+                                        <include>com.documind.infrastructure.persistence</include>
+                                        <include>com.documind.service.rag</include>
+                                        <include>com.documind.service.chat</include>
+                                        <include>com.documind.infrastructure.vector</include>
+                                        <include>com.documind.infrastructure.ai</include>
+                                        <include>com.documind.service.audit</include>
+                                        <include>com.documind.service.admin</include>
+                                        <include>com.documind.infrastructure.ratelimit</include>
+                                    </includes>
+                                    <limits>
+                                        <limit>
+                                            <counter>LINE</counter>
+                                            <value>COVEREDRATIO</value>
+                                            <minimum>0.75</minimum>
+                                        </limit>
+                                        <limit>
+                                            <counter>BRANCH</counter>
+                                            <value>COVEREDRATIO</value>
+                                            <minimum>0.75</minimum>
+                                        </limit>
                                     </limits>
                                 </rule>
                             </rules>

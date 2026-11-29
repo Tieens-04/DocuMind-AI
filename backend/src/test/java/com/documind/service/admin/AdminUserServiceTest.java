@@ -357,6 +357,94 @@ class AdminUserServiceTest {
             .isInstanceOf(AccessDeniedException.class);
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void coversBlankSearchValidationGuardsDataIntegrityPathsAndEmailEdgeCases() {
+        // Invalid null/blank arguments on getUser, updateUser, resetPassword, createUser
+        assertThatThrownBy(() -> service.getUser(null, ADMIN_A_ID)).isInstanceOf(InvalidAdminRequestException.class);
+        assertThatThrownBy(() -> service.updateUser(null, new UpdateUserRequest(null, "A", null, null, null), ADMIN_A_ID))
+            .isInstanceOf(InvalidAdminRequestException.class);
+        assertThatThrownBy(() -> service.updateUser(USER_ID, null, ADMIN_A_ID))
+            .isInstanceOf(InvalidAdminRequestException.class);
+        assertThatThrownBy(() -> service.updateUser(USER_ID, new UpdateUserRequest(null, null, null, null, null), ADMIN_A_ID))
+            .isInstanceOf(InvalidAdminRequestException.class);
+        assertThatThrownBy(() -> service.resetPassword(null, new AdminResetPasswordRequest("StrongPass@2026!"), ADMIN_A_ID))
+            .isInstanceOf(InvalidAdminRequestException.class);
+        assertThatThrownBy(() -> service.resetPassword(USER_ID, null, ADMIN_A_ID))
+            .isInstanceOf(InvalidAdminRequestException.class);
+        assertThatThrownBy(() -> service.resetPassword(USER_ID, new AdminResetPasswordRequest("   "), ADMIN_A_ID))
+            .isInstanceOf(InvalidAdminRequestException.class);
+        assertThatThrownBy(() -> service.resetPassword(USER_ID, new AdminResetPasswordRequest("short"), ADMIN_A_ID))
+            .isInstanceOf(InvalidAdminRequestException.class);
+
+        // Email & fullName edge cases
+        for (String badEmail : List.of("  ", "a".repeat(250) + "@b.com", "@b.com", "a@", "a".repeat(65) + "@b.com",
+            ".a@b.com", "a.@b.com", "a..b@b.com", "a@.b.com", "a@b.com.", "a@b..com")) {
+            assertThatThrownBy(() -> service.createUser(
+                new CreateUserRequest(badEmail, "User", "ValidPass@2026!", Role.STANDARD_EMPLOYEE, HR_DEPT_ID, true),
+                ADMIN_A_ID
+            )).isInstanceOf(InvalidAdminRequestException.class);
+        }
+        assertThatThrownBy(() -> service.createUser(
+            new CreateUserRequest("ok@documind.ai", "   ", "ValidPass@2026!", Role.STANDARD_EMPLOYEE, HR_DEPT_ID, true),
+            ADMIN_A_ID
+        )).isInstanceOf(InvalidAdminRequestException.class);
+        assertThatThrownBy(() -> service.createUser(
+            new CreateUserRequest("ok@documind.ai", "A".repeat(201), "ValidPass@2026!", Role.STANDARD_EMPLOYEE, HR_DEPT_ID, true),
+            ADMIN_A_ID
+        )).isInstanceOf(InvalidAdminRequestException.class);
+
+        // listUsers specification lambda evaluation with & without query/diacritics
+        java.util.List<Integer> capturedPredicateCounts = new java.util.ArrayList<>();
+        when(userRepository.findAll(any(Specification.class), any(Pageable.class)))
+            .thenAnswer(inv -> {
+                Specification<UserEntity> spec = inv.getArgument(0);
+                jakarta.persistence.criteria.Root<UserEntity> root = mock(jakarta.persistence.criteria.Root.class, org.mockito.Mockito.RETURNS_DEEP_STUBS);
+                jakarta.persistence.criteria.CriteriaQuery<?> cq = mock(jakarta.persistence.criteria.CriteriaQuery.class);
+                jakarta.persistence.criteria.CriteriaBuilder cb = mock(jakarta.persistence.criteria.CriteriaBuilder.class, org.mockito.Mockito.RETURNS_DEEP_STUBS);
+                jakarta.persistence.criteria.Predicate evaluated = spec.toPredicate(root, cq, cb);
+                if (evaluated == null) {
+                    capturedPredicateCounts.add(0);
+                    verify(cb, org.mockito.Mockito.never()).and(any(jakarta.persistence.criteria.Predicate[].class));
+                } else {
+                    org.mockito.ArgumentCaptor<jakarta.persistence.criteria.Predicate[]> predCaptor =
+                        org.mockito.ArgumentCaptor.forClass(jakarta.persistence.criteria.Predicate[].class);
+                    verify(cb).and(predCaptor.capture());
+                    capturedPredicateCounts.add(predCaptor.getValue().length);
+                    if (predCaptor.getValue().length == 4) {
+                        verify(cb, org.mockito.Mockito.times(3)).equal(any(jakarta.persistence.criteria.Expression.class), any(Object.class));
+                    } else {
+                        verify(cb, org.mockito.Mockito.never()).equal(any(jakarta.persistence.criteria.Expression.class), any(Object.class));
+                    }
+                    verify(cb).or(any(), any());
+                }
+                return new PageImpl<>(List.of());
+            });
+        assertThat(service.listUsers(null, null, null, null, 0, 20, ADMIN_A_ID).items()).isEmpty();
+        assertThat(service.listUsers(HR_DEPT_ID, Role.STANDARD_EMPLOYEE, true, "Nguyễn", 0, 20, ADMIN_A_ID).items()).isEmpty();
+        assertThat(service.listUsers(null, null, null, "---", 0, 20, ADMIN_A_ID).items()).isEmpty();
+        assertThat(capturedPredicateCounts).containsExactly(0, 4, 1);
+
+        // updateUser DataIntegrityViolationException mapping for duplicate email vs missing dept
+        DepartmentEntity hrDept = department(HR_DEPT_ID, "HR", "Human Resources");
+        UserEntity existing = user(USER_ID, hrDept, "old@documind.ai", "User", Role.STANDARD_EMPLOYEE, true);
+        when(userRepository.findWithDepartmentById(USER_ID)).thenReturn(Optional.of(existing));
+        when(userRepository.existsByEmailIgnoreCaseAndIdNot("dup@documind.ai", USER_ID)).thenReturn(false, true);
+        when(userRepository.saveAndFlush(any(UserEntity.class)))
+            .thenThrow(new org.springframework.dao.DataIntegrityViolationException("uk_users_email"));
+
+        assertThatThrownBy(() -> service.updateUser(
+            USER_ID, new UpdateUserRequest("dup@documind.ai", null, null, null, null), ADMIN_A_ID
+        )).isInstanceOf(AdminConflictException.class);
+
+        UUID missingDept = UUID.randomUUID();
+        when(departmentRepository.findById(missingDept)).thenReturn(Optional.of(department(missingDept, "FIN", "Finance")));
+        when(departmentRepository.existsById(missingDept)).thenReturn(false);
+        assertThatThrownBy(() -> service.updateUser(
+            USER_ID, new UpdateUserRequest(null, null, null, missingDept, null), ADMIN_A_ID
+        )).isInstanceOf(ResourceNotFoundException.class);
+    }
+
     private static DepartmentEntity department(UUID id, String code, String name) {
         DepartmentEntity dept = new DepartmentEntity();
         dept.setId(id);

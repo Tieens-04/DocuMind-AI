@@ -948,4 +948,70 @@ class ChatSessionServiceTest {
             TransactionSynchronizationManager.unbindResourceIfPossible(TX_RESOURCE_KEY);
         }
     }
+
+    @Test
+    void validatesTitleEdgeCasesEmptyMessagesRoleGuardAndCompletedTurnCommandConstructors() {
+        CallerContext employee = new CallerContext(HR_EMPLOYEE_USER_ID, HR_DEPT_ID, Role.STANDARD_EMPLOYEE, "127.0.0.1");
+        setJwtPrincipal(employee);
+
+        ChatSessionResponse nullTitleCreated = service.createSession(null, employee);
+        assertThat(nullTitleCreated.title()).isEqualTo(ChatSessionService.DEFAULT_SESSION_TITLE);
+
+        UUID sessionId = UUID.randomUUID();
+        assertThatThrownBy(() -> service.renameSession(sessionId, null, employee))
+            .isInstanceOf(InvalidChatRequestException.class);
+        assertThatThrownBy(() -> service.renameSession(sessionId, "   \r\n ", employee))
+            .isInstanceOf(InvalidChatRequestException.class);
+
+        ChatSessionEntity emptySession = new ChatSessionEntity();
+        emptySession.setId(sessionId);
+        emptySession.setTitle("Empty");
+        when(chatSessionRepository.findByIdAndUserId(sessionId, HR_EMPLOYEE_USER_ID))
+            .thenReturn(Optional.of(emptySession));
+        when(chatMessageRepository.findBySessionIdOrderByCreatedAtAscIdAsc(sessionId))
+            .thenReturn(List.of());
+        assertThat(service.listMessages(sessionId, employee)).isEmpty();
+
+        // Citation with null / invalid docVersion triggers redaction cleanly
+        ChatMessageEntity badCitationMsg = new ChatMessageEntity();
+        badCitationMsg.setId(UUID.randomUUID());
+        badCitationMsg.setSession(emptySession);
+        badCitationMsg.setRole(MessageRole.ASSISTANT);
+        badCitationMsg.setContent("Hidden");
+        badCitationMsg.setCitations(java.util.Arrays.asList(
+            null,
+            new CitationPayload(UUID.randomUUID(), null, "a.pdf", 1, null, 0.8d, "ex"),
+            new CitationPayload(UUID.randomUUID(), 0, "b.pdf", 1, null, 0.8d, "ex")
+        ));
+        badCitationMsg.setCreatedAt(OffsetDateTime.now(ZoneOffset.UTC));
+        when(chatMessageRepository.findBySessionIdOrderByCreatedAtAscIdAsc(sessionId))
+            .thenReturn(List.of(badCitationMsg));
+        when(documentRepository.findAllById(anyIterable())).thenReturn(List.of());
+        List<ChatMessageResponse> redacted = service.listMessages(sessionId, employee);
+        assertThat(redacted).hasSize(1);
+        assertThat(redacted.getFirst().content()).isEqualTo(ChatSessionService.REDACTED_ASSISTANT_CONTENT);
+        assertThat(redacted.getFirst().citations()).isEmpty();
+
+        // assertCallerMatchesUser edge cases: inactive user, role escalation, cross-dept mismatch
+        DepartmentEntity hrDept = department(HR_DEPT_ID, "HR");
+        UserEntity inactiveUser = user(HR_EMPLOYEE_USER_ID, hrDept, Role.STANDARD_EMPLOYEE, false);
+        assertThatThrownBy(() -> ChatSessionService.assertCallerMatchesUser(employee, inactiveUser))
+            .isInstanceOf(DocumentAccessDeniedException.class);
+
+        UserEntity activeEmployee = user(HR_EMPLOYEE_USER_ID, hrDept, Role.STANDARD_EMPLOYEE, true);
+        CallerContext escalated = new CallerContext(HR_EMPLOYEE_USER_ID, HR_DEPT_ID, Role.DEPARTMENT_MANAGER, "127.0.0.1");
+        assertThatThrownBy(() -> ChatSessionService.assertCallerMatchesUser(escalated, activeEmployee))
+            .isInstanceOf(DocumentAccessDeniedException.class);
+
+        CallerContext wrongDept = new CallerContext(HR_EMPLOYEE_USER_ID, SALES_DEPT_ID, Role.STANDARD_EMPLOYEE, "127.0.0.1");
+        assertThatThrownBy(() -> ChatSessionService.assertCallerMatchesUser(wrongDept, activeEmployee))
+            .isInstanceOf(DocumentAccessDeniedException.class);
+
+        // CompletedTurnCommand constructors & null defaults
+        var cmd13 = new ChatSessionService.CompletedTurnCommand(
+            activeEmployee, HR_DEPT_ID, sessionId, "Q?", null, "Ans", null, false, "groq", 10, 20, 30L, "127.0.0.1"
+        );
+        assertThat(cmd13.citations()).isEmpty();
+        assertThat(cmd13.cacheTier()).isEqualTo(CacheTier.NONE);
+    }
 }

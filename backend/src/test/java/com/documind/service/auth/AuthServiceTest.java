@@ -541,6 +541,92 @@ class AuthServiceTest {
 
         active.setIsActive(false);
         assertInvalidTokenCode(() -> authService.getCurrentUser(principal), InvalidTokenException.CODE_INVALID_TOKEN);
+        assertThatThrownBy(() -> authService.getCurrentUser(null))
+            .isInstanceOf(com.documind.exception.AuthenticationRequiredException.class);
+    }
+
+    @Test
+    void coversLoginRaceMismatchRefreshEdgeBranchesAndLogoutNullPrincipalAndDifferentSessionId() {
+        // 1. Login: user password changed concurrently between pre-check and locked TX reload
+        UserEntity preUser = buildUser(USER_ID, HR_DEPT_ID, "manager.hr@documind.ai", "DocuMind@2026!", Role.DEPARTMENT_MANAGER, true);
+        UserEntity changedPwdUser = buildUser(USER_ID, HR_DEPT_ID, "manager.hr@documind.ai", "NewPass@2026!", Role.DEPARTMENT_MANAGER, true);
+        when(userRepository.findByEmailIgnoreCase("manager.hr@documind.ai")).thenReturn(Optional.of(preUser));
+        when(userRepository.lockUserByIdForUpdate(USER_ID)).thenReturn(Optional.of(USER_ID));
+        when(userRepository.findWithDepartmentById(USER_ID)).thenReturn(Optional.of(changedPwdUser));
+
+        assertThatThrownBy(() -> authService.login(
+            new LoginRequest("manager.hr@documind.ai", "DocuMind@2026!"), "Agent", "10.0.0.1"
+        )).isInstanceOf(com.documind.exception.InvalidCredentialsException.class);
+
+        // 2. Login: user disabled concurrently inside locked TX
+        UserEntity disabledInTx = buildUser(USER_ID, HR_DEPT_ID, "manager.hr@documind.ai", "DocuMind@2026!", Role.DEPARTMENT_MANAGER, false);
+        disabledInTx.setPasswordHash(preUser.getPasswordHash());
+        when(userRepository.findWithDepartmentById(USER_ID)).thenReturn(Optional.of(disabledInTx));
+        assertThatThrownBy(() -> authService.login(
+            new LoginRequest("manager.hr@documind.ai", "DocuMind@2026!"), "Agent", "10.0.0.1"
+        )).isInstanceOf(com.documind.exception.AccountDisabledException.class);
+
+        // 3. Refresh: candidate disappeared before FOR UPDATE lock -> INVALID_TOKEN
+        String rawRt = "missing-on-lock-rt";
+        String rtHash = RefreshTokenHasher.sha256Hex(rawRt);
+        RefreshTokenEntity rtEntity = new RefreshTokenEntity();
+        rtEntity.setUser(preUser);
+        rtEntity.setTokenHash(rtHash);
+        rtEntity.setExpiresAt(OffsetDateTime.ofInstant(FIXED_NOW.plusSeconds(60), ZoneOffset.UTC));
+        when(refreshTokenRepository.findByTokenHash(rtHash)).thenReturn(Optional.of(rtEntity));
+        when(refreshTokenRepository.findByTokenHashForUpdate(rtHash)).thenReturn(Optional.empty());
+        assertInvalidTokenCode(
+            () -> authService.refresh(new RefreshTokenRequest(rawRt), "Agent", "10.0.0.1"),
+            InvalidTokenException.CODE_INVALID_TOKEN
+        );
+
+        // 4. Refresh: expired refresh token -> TOKEN_EXPIRED
+        rtEntity.setExpiresAt(OffsetDateTime.ofInstant(FIXED_NOW.minusSeconds(1), ZoneOffset.UTC));
+        when(refreshTokenRepository.findByTokenHashForUpdate(rtHash)).thenReturn(Optional.of(rtEntity));
+        assertInvalidTokenCode(
+            () -> authService.refresh(new RefreshTokenRequest(rawRt), "Agent", "10.0.0.1"),
+            InvalidTokenException.CODE_TOKEN_EXPIRED
+        );
+
+        // 5. Refresh: user became inactive -> revokes all active tokens & throws INVALID_TOKEN
+        rtEntity.setExpiresAt(OffsetDateTime.ofInstant(FIXED_NOW.plusSeconds(60), ZoneOffset.UTC));
+        preUser.setIsActive(false);
+        when(userRepository.findWithDepartmentById(USER_ID)).thenReturn(Optional.of(preUser));
+        assertInvalidTokenCode(
+            () -> authService.refresh(new RefreshTokenRequest(rawRt), "Agent", "10.0.0.1"),
+            InvalidTokenException.CODE_INVALID_TOKEN
+        );
+        verify(refreshTokenRepository).revokeAllActiveByUserId(eq(USER_ID), any());
+
+        // 6. Refresh: legacy token with null sessionId generates fresh sid
+        preUser.setIsActive(true);
+        rtEntity.setSessionId(null);
+        rtEntity.setRevokedAt(null);
+        when(refreshTokenRepository.save(any(RefreshTokenEntity.class))).thenAnswer(inv -> inv.getArgument(0));
+        AuthTokenResponse rotatedNoSid = authService.refresh(new RefreshTokenRequest(rawRt), null, null);
+        assertThat(jwtService.parseAndValidateAccessToken(rotatedNoSid.accessToken()).sessionId()).isNotNull();
+
+        // 7. Logout: null principal throws AuthenticationRequiredException
+        assertThatThrownBy(() -> authService.logout(null, null, "10.0.0.1"))
+            .isInstanceOf(com.documind.exception.AuthenticationRequiredException.class);
+
+        // 8. Logout: caller's principal.sessionId differs from presented tokenSessionId -> revokes both sessions
+        UUID tokenSid = UUID.randomUUID();
+        UUID callerSid = UUID.randomUUID();
+        CustomUserDetails diffSidPrincipal = new CustomUserDetails(
+            USER_ID, HR_DEPT_ID, "manager.hr@documind.ai", "HR Manager", Role.DEPARTMENT_MANAGER,
+            "jti-diff", FIXED_NOW.plusSeconds(60), callerSid
+        );
+        RefreshTokenEntity diffSidRt = new RefreshTokenEntity();
+        diffSidRt.setUser(preUser);
+        diffSidRt.setSessionId(tokenSid);
+        diffSidRt.setTokenHash(RefreshTokenHasher.sha256Hex("diff-sid-rt"));
+        when(refreshTokenRepository.findByTokenHash(diffSidRt.getTokenHash())).thenReturn(Optional.of(diffSidRt));
+        when(refreshTokenRepository.findByTokenHashForUpdate(diffSidRt.getTokenHash())).thenReturn(Optional.of(diffSidRt));
+
+        authService.logout(diffSidPrincipal, new LogoutRequest("diff-sid-rt"), "10.0.0.1");
+        verify(tokenBlacklistService).revokeSession(eq(tokenSid), any());
+        verify(tokenBlacklistService).revokeSession(eq(callerSid), any());
     }
 
     private static void assertInvalidTokenCode(org.assertj.core.api.ThrowableAssert.ThrowingCallable callable, String expectedCode) {

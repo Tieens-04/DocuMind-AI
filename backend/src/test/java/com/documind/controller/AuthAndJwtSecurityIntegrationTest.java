@@ -188,7 +188,11 @@ class AuthAndJwtSecurityIntegrationTest {
 
     @AfterEach
     void tearDown() throws InterruptedException {
-        jdbcTemplate.update("UPDATE users SET is_active = TRUE WHERE id = ?", HR_MANAGER_USER_ID);
+        jdbcTemplate.update(
+            "UPDATE users SET is_active = TRUE WHERE id IN (?, ?)",
+            HR_MANAGER_USER_ID,
+            SALES_EMPLOYEE_USER_ID
+        );
         AbstractIntegrationTest.cleanSharedInfrastructure(
             jdbcTemplate,
             stringRedisTemplate,
@@ -522,6 +526,100 @@ class AuthAndJwtSecurityIntegrationTest {
         );
         assertThat(raceTotalRows).isEqualTo(2);
         assertThat(raceActiveRows).isZero();
+    }
+
+    @Test
+    void rejectsExpiredUnknownMalformedDisabledRefreshTokensAndIsolatesSiblingSessionRotation() {
+        // 1. Unknown/malformed refresh token -> 401 INVALID_TOKEN
+        ResponseEntity<ProblemDetail> unknownResp = restTemplate.postForEntity(
+            "/api/v1/auth/refresh",
+            Map.of("refreshToken", "unknown-refresh-token-value"),
+            ProblemDetail.class
+        );
+        assertThat(unknownResp.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(unknownResp.getHeaders().getFirst(HttpHeaders.WWW_AUTHENTICATE))
+            .contains("Bearer")
+            .contains("invalid_token");
+        assertThat(Objects.requireNonNull(unknownResp.getBody()).getProperties())
+            .containsEntry("errorCode", "INVALID_TOKEN");
+
+        // 2. Expired refresh token -> 401 TOKEN_EXPIRED
+        AuthTokenResponse expiredSession = loginAs(HR_MANAGER_EMAIL, SEED_DEV_PASSWORD);
+        String expiredHash = RefreshTokenHasher.sha256Hex(expiredSession.refreshToken());
+        jdbcTemplate.update(
+            "UPDATE refresh_tokens SET expires_at = NOW() - INTERVAL '1 minute' WHERE token_hash = ?",
+            expiredHash
+        );
+        ResponseEntity<ProblemDetail> expiredResp = restTemplate.postForEntity(
+            "/api/v1/auth/refresh",
+            Map.of("refreshToken", expiredSession.refreshToken()),
+            ProblemDetail.class
+        );
+        assertThat(expiredResp.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(expiredResp.getHeaders().getFirst(HttpHeaders.WWW_AUTHENTICATE))
+            .contains("Bearer")
+            .contains("invalid_token");
+        assertThat(Objects.requireNonNull(expiredResp.getBody()).getProperties())
+            .containsEntry("errorCode", "TOKEN_EXPIRED");
+
+        // 3. Multi-session isolation: rotating session1 leaves sibling session2 fully functional
+        AuthTokenResponse session1 = loginAs(SALES_EMPLOYEE_EMAIL, SEED_DEV_PASSWORD);
+        AuthTokenResponse session2 = loginAs(SALES_EMPLOYEE_EMAIL, SEED_DEV_PASSWORD);
+        UUID sid1 = jwtService.parseAndValidateAccessToken(session1.accessToken()).sessionId();
+        UUID sid2 = jwtService.parseAndValidateAccessToken(session2.accessToken()).sessionId();
+        assertThat(sid1).isNotNull();
+        assertThat(sid2).isNotNull().isNotEqualTo(sid1);
+
+        ResponseEntity<AuthTokenResponse> rotated1 = restTemplate.postForEntity(
+            "/api/v1/auth/refresh",
+            Map.of("refreshToken", session1.refreshToken()),
+            AuthTokenResponse.class
+        );
+        assertThat(rotated1.getStatusCode()).isEqualTo(HttpStatus.OK);
+        AuthTokenResponse rotated1Body = Objects.requireNonNull(rotated1.getBody());
+        assertThat(rotated1Body.refreshToken()).isNotEqualTo(session1.refreshToken());
+        assertThat(rotated1Body.accessToken()).isNotEqualTo(session1.accessToken());
+
+        ResponseEntity<Map> siblingMeResp = restTemplate.exchange(
+            "/api/v1/auth/me",
+            HttpMethod.GET,
+            new HttpEntity<>(bearerHeaders(session2.accessToken())),
+            Map.class
+        );
+        assertThat(siblingMeResp.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        ResponseEntity<AuthTokenResponse> rotated2 = restTemplate.postForEntity(
+            "/api/v1/auth/refresh",
+            Map.of("refreshToken", session2.refreshToken()),
+            AuthTokenResponse.class
+        );
+        assertThat(rotated2.getStatusCode()).isEqualTo(HttpStatus.OK);
+        AuthTokenResponse rotated2Body = Objects.requireNonNull(rotated2.getBody());
+        assertThat(rotated2Body.refreshToken()).isNotEqualTo(session2.refreshToken());
+
+        // 4. Disabled user attempting refresh -> 401 INVALID_TOKEN and revokes active refresh tokens
+        jdbcTemplate.update("UPDATE users SET is_active = FALSE WHERE id = ?", SALES_EMPLOYEE_USER_ID);
+        try {
+            ResponseEntity<ProblemDetail> disabledResp = restTemplate.postForEntity(
+                "/api/v1/auth/refresh",
+                Map.of("refreshToken", rotated2Body.refreshToken()),
+                ProblemDetail.class
+            );
+            assertThat(disabledResp.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+            assertThat(disabledResp.getHeaders().getFirst(HttpHeaders.WWW_AUTHENTICATE))
+                .contains("Bearer")
+                .contains("invalid_token");
+            assertThat(Objects.requireNonNull(disabledResp.getBody()).getProperties())
+                .containsEntry("errorCode", "INVALID_TOKEN");
+            Integer activeAfterDisable = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM refresh_tokens WHERE user_id = ? AND revoked_at IS NULL",
+                Integer.class,
+                SALES_EMPLOYEE_USER_ID
+            );
+            assertThat(activeAfterDisable).isZero();
+        } finally {
+            jdbcTemplate.update("UPDATE users SET is_active = TRUE WHERE id = ?", SALES_EMPLOYEE_USER_ID);
+        }
     }
 
     @Test

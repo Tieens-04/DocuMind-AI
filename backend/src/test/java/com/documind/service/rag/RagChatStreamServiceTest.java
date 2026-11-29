@@ -1326,6 +1326,63 @@ class RagChatStreamServiceTest {
         return service;
     }
 
+    @Test
+    void streamBuffersLeadingWhitespaceForFailoverHandlesNullFluxAndValidatesRagProperties() throws Exception {
+        CallerContext caller = authenticateUser(HR_USER_ID, HR_DEPT_ID, Role.STANDARD_EMPLOYEE);
+        UserEntity actor = activeUser(HR_USER_ID, HR_DEPT_ID, Role.STANDARD_EMPLOYEE);
+        when(userRepository.findById(HR_USER_ID)).thenReturn(Optional.of(actor));
+        when(vectorRetrievalService.retrieve(any(), any(RbacVectorScope.class))).thenReturn(List.of(sampleChunk()));
+        when(chatSessionService.recordCompletedTurn(any()))
+            .thenReturn(new ChatSessionService.PersistedTurnResult(UUID.randomUUID(), UUID.randomUUID()));
+
+        when(groqChatModel.stream(any(Prompt.class))).thenReturn(Flux.concat(
+            Flux.just(textChunk("   \n")),
+            Flux.error(new RuntimeException("Groq dropped before visible token"))
+        ));
+        when(geminiChatModel.stream(any(Prompt.class))).thenReturn(Flux.just(
+            textChunk("Gemini trả lời sau khoảng trắng đầu."),
+            usageOnlyChunk(50, 12)
+        ));
+
+        RecordingSseEmitter emitter = new RecordingSseEmitter(10_000L);
+        RagChatStreamService service = buildService(ragProperties, timeout -> emitter);
+        service.openStream("Chính sách thử việc?", null, null, caller);
+        assertThat(emitter.awaitCompleted(5, TimeUnit.SECONDS)).isTrue();
+        ChatStreamDoneEvent done = (ChatStreamDoneEvent) emitter.events().getLast().payload();
+        assertThat(done.modelProvider()).isEqualTo(RagConstants.PROVIDER_GEMINI);
+
+        RagProperties noFallbackProps = new RagProperties(
+            RagProperties.RetrievalProperties.defaults(),
+            new RagProperties.LlmProperties(4000, false)
+        );
+        when(groqChatModel.stream(any(Prompt.class))).thenReturn(null);
+        RecordingSseEmitter emitter2 = new RecordingSseEmitter(10_000L);
+        RagChatStreamService noFallbackService = buildService(noFallbackProps, timeout -> emitter2);
+        noFallbackService.openStream("Chính sách thử việc?", null, null, caller);
+        assertThat(emitter2.awaitCompleted(5, TimeUnit.SECONDS)).isTrue();
+        ChatStreamErrorEvent err2 = (ChatStreamErrorEvent) emitter2.events().getLast().payload();
+        assertThat(err2.errorCode()).isEqualTo(ChatStreamErrorEvent.CODE_LLM_PROVIDER_UNAVAILABLE);
+
+        when(groqChatModel.stream(any(Prompt.class))).thenReturn(Flux.error(new RuntimeException("Groq down")));
+        when(geminiChatModel.stream(any(Prompt.class))).thenReturn(Flux.concat(
+            Flux.just(textChunk("Một phần ")),
+            Flux.error(new RuntimeException("Gemini interrupted"))
+        ));
+        RecordingSseEmitter emitter3 = new RecordingSseEmitter(10_000L);
+        RagChatStreamService service3 = buildService(ragProperties, timeout -> emitter3);
+        service3.openStream("Chính sách thử việc?", null, null, caller);
+        assertThat(emitter3.awaitCompleted(5, TimeUnit.SECONDS)).isTrue();
+        ChatStreamErrorEvent err3 = (ChatStreamErrorEvent) emitter3.events().getLast().payload();
+        assertThat(err3.errorCode()).isEqualTo(ChatStreamErrorEvent.CODE_LLM_STREAM_INTERRUPTED);
+
+        assertThatThrownBy(() -> new RagProperties.MemoryProperties(0, 1000, 80))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RagProperties.MemoryProperties(6, 50, 80))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RagProperties.MemoryProperties(6, 1000, 8))
+            .isInstanceOf(IllegalArgumentException.class);
+    }
+
     private static CallerContext authenticateUser(UUID userId, UUID deptId, Role role) {
         CustomUserDetails principal = new CustomUserDetails(
             userId, deptId, "user@documind.ai", "HR Employee", role, "jti-" + userId, Instant.now().plusSeconds(900)

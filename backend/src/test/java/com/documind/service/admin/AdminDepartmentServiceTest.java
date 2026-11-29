@@ -310,6 +310,31 @@ class AdminDepartmentServiceTest {
             .isInstanceOf(AccessDeniedException.class);
     }
 
+    @Test
+    void coversNullIdValidationAndMissingDepartmentOnUpdateDeleteAndActorLookup() {
+        assertThatThrownBy(() -> service.getDepartment(null, ADMIN_ID)).isInstanceOf(InvalidAdminRequestException.class);
+        assertThatThrownBy(() -> service.updateDepartment(null, new UpdateDepartmentRequest("HR", null, null), ADMIN_ID))
+            .isInstanceOf(InvalidAdminRequestException.class);
+        assertThatThrownBy(() -> service.updateDepartment(DEPT_ID, null, ADMIN_ID))
+            .isInstanceOf(InvalidAdminRequestException.class);
+        assertThatThrownBy(() -> service.deleteDepartment(null, ADMIN_ID)).isInstanceOf(InvalidAdminRequestException.class);
+        assertThatThrownBy(() -> service.createDepartment(null, ADMIN_ID)).isInstanceOf(InvalidAdminRequestException.class);
+        assertThatThrownBy(() -> service.createDepartment(new CreateDepartmentRequest("   ", "Name", null), ADMIN_ID))
+            .isInstanceOf(InvalidAdminRequestException.class);
+        assertThatThrownBy(() -> service.createDepartment(new CreateDepartmentRequest("HR", "   ", null), ADMIN_ID))
+            .isInstanceOf(InvalidAdminRequestException.class);
+
+        when(departmentRepository.findByIdForUpdate(DEPT_ID)).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> service.updateDepartment(DEPT_ID, new UpdateDepartmentRequest("HR", null, null), ADMIN_ID))
+            .isInstanceOf(ResourceNotFoundException.class);
+        assertThatThrownBy(() -> service.deleteDepartment(DEPT_ID, ADMIN_ID))
+            .isInstanceOf(ResourceNotFoundException.class);
+
+        when(userRepository.findById(ADMIN_ID)).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> service.listDepartments(null, 0, 20, ADMIN_ID))
+            .isInstanceOf(AccessDeniedException.class);
+    }
+
     private static UserEntity activeAdmin(UUID id) {
         UserEntity admin = new UserEntity();
         admin.setId(id);

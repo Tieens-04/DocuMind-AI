@@ -369,6 +369,40 @@ class SmartChunkingServiceTest {
         }
     }
 
+    @Test
+    void handlesNullContextBlankSegmentsAndHeadingBoundaryDedupEdges() {
+        DocumentIngestionContext ctx = new DocumentIngestionContext(
+            UUID.randomUUID(),
+            UUID.randomUUID(),
+            "departments/it/doc/v1/edges.txt",
+            "edges.txt",
+            "txt",
+            AccessLevel.PUBLIC,
+            1
+        );
+
+        assertThatThrownBy(() -> chunkingService.chunk(null, List.of(new ExtractedSegment("abc", null, null))))
+            .isInstanceOf(IllegalArgumentException.class);
+
+        List<ExtractedSegment> allEmptySegments = java.util.Arrays.asList(
+            null,
+            new ExtractedSegment("\u0000\uFEFF", 1, "Tiêu đề")
+        );
+        assertThatThrownBy(() -> chunkingService.chunk(ctx, allEmptySegments))
+            .isInstanceOf(DocumentExtractionException.class)
+            .extracting(ex -> ((DocumentExtractionException) ex).errorCode())
+            .isEqualTo(DocumentExtractionErrorCode.EMPTY_DOCUMENT);
+
+        List<Document> exactHeadingMatch = chunkingService.chunk(
+            ctx,
+            List.of(new ExtractedSegment("Chương I", 2, "Chương I"))
+        );
+        assertThat(exactHeadingMatch).hasSize(1);
+        assertThat(exactHeadingMatch.getFirst().getText()).isEqualTo("Chương I");
+        assertThat(exactHeadingMatch.getFirst().getMetadata().get(ChunkMetadataKeys.PAGE_NUMBER)).isEqualTo(2);
+        assertThat(exactHeadingMatch.getFirst().getMetadata().get(ChunkMetadataKeys.SECTION_HEADING)).isEqualTo("Chương I");
+    }
+
     private static String findSuffixPrefixOverlap(String previous, String next) {
         int maxLen = Math.min(previous.length(), next.length());
         for (int len = maxLen; len >= 1; len--) {

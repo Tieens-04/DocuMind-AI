@@ -22,6 +22,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class RateLimitServiceTest {
@@ -108,6 +109,105 @@ class RateLimitServiceTest {
                 .isInstanceOf(RateLimitStoreUnavailableException.class);
 
             verify(redisClient, times(1)).connect(any(RedisCodec.class), any(RedisURI.class));
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void coversDisabledGuardsAnonymousKeyFactoryUriOptionsAndFallbackClientCleanup() throws Exception {
+        RedisClient disabledRedisClient = mock(RedisClient.class);
+        try (RateLimitService disabled = new RateLimitService(
+            disabledRedisClient, TEST_URI, () -> null,
+            new RateLimitProperties(false, Duration.ofSeconds(10), RateLimitProperties.ChatLimits.defaults(), RateLimitProperties.UploadLimits.defaults()),
+            Duration.ofMillis(100)
+        )) {
+            disabled.consume(RateLimitOperation.CHAT, CALLER, null, "/api/v1/chat/ask");
+            disabled.consumeLoginAttempt("127.0.0.1", "a@b.com", "/api/v1/auth/login");
+
+            assertThatThrownBy(() -> disabled.consume(RateLimitOperation.CHAT, null, null, "/api/v1/chat/ask"))
+                .isInstanceOf(com.documind.exception.AuthenticationRequiredException.class);
+            CallerContext nullRoleCaller = new CallerContext(UUID.randomUUID(), null, null, "127.0.0.1");
+            assertThatThrownBy(() -> disabled.consume(RateLimitOperation.CHAT, nullRoleCaller, null, "/api/v1/chat/ask"))
+                .isInstanceOf(com.documind.exception.AuthenticationRequiredException.class);
+        }
+        verifyNoInteractions(disabledRedisClient);
+
+        CallerContext anonWithDept = new CallerContext(null, UUID.randomUUID(), Role.STANDARD_EMPLOYEE, "127.0.0.1");
+        CallerContext anonNoDept = new CallerContext(null, null, Role.STANDARD_EMPLOYEE, "127.0.0.1");
+        assertThat(RateLimitService.buildBucketKey(RateLimitOperation.CHAT, anonWithDept))
+            .contains(":anon:" + anonWithDept.departmentId() + ":STANDARD_EMPLOYEE");
+        assertThat(RateLimitService.buildBucketKey(RateLimitOperation.CHAT, anonNoDept))
+            .contains(":anon:none:STANDARD_EMPLOYEE");
+
+        assertThat(RateLimitService.buildLoginIpEmailBucketKey(null, null))
+            .isEqualTo(RateLimitService.buildLoginIpEmailBucketKey("  ", " "));
+        assertThat(RateLimitService.buildLoginIpBucketKey(null))
+            .isEqualTo(RateLimitService.buildLoginIpBucketKey("   "));
+
+        // 1. Missing LettuceConnectionFactory -> RateLimitStoreUnavailableException
+        org.springframework.beans.factory.ObjectProvider<org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory> emptyFactoryProvider =
+            mock(org.springframework.beans.factory.ObjectProvider.class);
+        try (RateLimitService missingFactory = new RateLimitService(emptyFactoryProvider, null, RateLimitProperties.defaults())) {
+            assertThatThrownBy(missingFactory::ensureState)
+                .isInstanceOf(RateLimitStoreUnavailableException.class);
+        }
+
+        // 2. Unsupported native client -> RateLimitStoreUnavailableException
+        org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory factory =
+            mock(org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory.class);
+        org.springframework.data.redis.connection.RedisStandaloneConfiguration standalone =
+            mock(org.springframework.data.redis.connection.RedisStandaloneConfiguration.class);
+        when(standalone.getHostName()).thenReturn(" ");
+        when(standalone.getPort()).thenReturn(0);
+        when(standalone.getDatabase()).thenReturn(0);
+        when(standalone.getUsername()).thenReturn("admin");
+        when(standalone.getPassword()).thenReturn(org.springframework.data.redis.connection.RedisPassword.of("secret"));
+        org.springframework.data.redis.connection.lettuce.LettuceClientConfiguration clientCfg =
+            org.springframework.data.redis.connection.lettuce.LettuceClientConfiguration.builder()
+                .commandTimeout(Duration.ofMillis(250))
+                .useSsl().disablePeerVerification().and().build();
+        when(factory.getStandaloneConfiguration()).thenReturn(standalone);
+        when(factory.getClientConfiguration()).thenReturn(clientCfg);
+        when(factory.getNativeClient()).thenReturn(mock(io.lettuce.core.AbstractRedisClient.class));
+        org.springframework.beans.factory.ObjectProvider<org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory> factoryProvider =
+            mock(org.springframework.beans.factory.ObjectProvider.class);
+        when(factoryProvider.getIfAvailable()).thenReturn(factory);
+
+        try (RateLimitService unsupportedClient = new RateLimitService(factoryProvider, null, RateLimitProperties.defaults())) {
+            assertThatThrownBy(unsupportedClient::ensureState)
+                .isInstanceOf(RateLimitStoreUnavailableException.class);
+        }
+
+        // 3. Valid RedisClient via LettuceConnectionFactory + password-only + null clientConfiguration branch
+        when(standalone.getUsername()).thenReturn(null);
+        when(factory.getClientConfiguration()).thenReturn(null);
+        RedisClient nativeRedisClient = mock(RedisClient.class);
+        StatefulRedisConnection<String, byte[]> conn = mock(StatefulRedisConnection.class);
+        when(conn.async()).thenReturn(mock(RedisAsyncCommands.class));
+        when(conn.isOpen()).thenReturn(true);
+        when(nativeRedisClient.connect(any(RedisCodec.class), any(RedisURI.class))).thenReturn(conn);
+        when(factory.getNativeClient()).thenReturn(nativeRedisClient);
+
+        try (RateLimitService factoryBacked = new RateLimitService(factoryProvider, null, RateLimitProperties.defaults())) {
+            assertThat(factoryBacked.ensureState()).isNotNull();
+        }
+
+        // 4. Null nativeClient triggers ownedFallbackClient creation on an ephemeral closed port and close() cleanup
+        int closedPort;
+        try (java.net.ServerSocket ephemeralSocket = new java.net.ServerSocket(0)) {
+            closedPort = ephemeralSocket.getLocalPort();
+        }
+        when(standalone.getHostName()).thenReturn("127.0.0.1");
+        when(standalone.getPort()).thenReturn(closedPort);
+        when(factory.getNativeClient()).thenReturn(null);
+        when(factory.getClientConfiguration()).thenReturn(
+            org.springframework.data.redis.connection.lettuce.LettuceClientConfiguration.builder()
+                .commandTimeout(Duration.ofMillis(50))
+                .build()
+        );
+        try (RateLimitService fallbackService = new RateLimitService(factoryProvider, null, RateLimitProperties.defaults())) {
+            assertThatThrownBy(fallbackService::ensureState)
+                .isInstanceOf(io.lettuce.core.RedisException.class);
         }
     }
 }

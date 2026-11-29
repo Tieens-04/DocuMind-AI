@@ -99,4 +99,74 @@ class DeduplicatingEmbeddingModelTest {
         assertThat(DeduplicatingEmbeddingModel.unwrap(wrapped)).isSameAs(root);
         assertThat(DeduplicatingEmbeddingModel.unwrap(root)).isSameAs(root);
     }
+
+    @Test
+    void handlesReentrantScopeCustomOptionsNullInputsEmptyOutputsAndTtlExpiry() throws InterruptedException {
+        EmbeddingModel delegate = mock(EmbeddingModel.class);
+        DeduplicatingEmbeddingModel model = new DeduplicatingEmbeddingModel(delegate, TimeUnit.MILLISECONDS.toNanos(25), 2);
+
+        try (DeduplicatingEmbeddingModel.Scope outer = DeduplicatingEmbeddingModel.openScope();
+             DeduplicatingEmbeddingModel.Scope inner = DeduplicatingEmbeddingModel.openScope()) {
+            when(delegate.embed("scoped-q")).thenReturn(new float[]{0.5f, 0.5f});
+            assertThat(model.embed("scoped-q")).containsExactly(0.5f, 0.5f);
+            assertThat(model.embed("scoped-q")).containsExactly(0.5f, 0.5f);
+        }
+        verify(delegate, times(1)).embed("scoped-q");
+
+        // Wait for 25ms micro-cache TTL expiry without active thread scope
+        Thread.sleep(60L);
+        when(delegate.embed("scoped-q")).thenReturn(new float[]{0.6f, 0.4f});
+        assertThat(model.embed("scoped-q")).containsExactly(0.6f, 0.4f);
+        verify(delegate, times(2)).embed("scoped-q");
+
+        // Null / custom options / Document delegation bypasses memoization
+        assertThat(model.call(null)).isNull();
+        EmbeddingRequest nullTextReq = new EmbeddingRequest(java.util.Collections.singletonList(null), null);
+        org.springframework.ai.embedding.EmbeddingOptions customOpts =
+            mock(org.springframework.ai.embedding.EmbeddingOptions.class);
+        when(customOpts.getModel()).thenReturn("bge-m3-custom");
+        EmbeddingRequest customOptsReq = new EmbeddingRequest(List.of("hello"), customOpts);
+        org.springframework.ai.embedding.EmbeddingOptions dimOpts =
+            mock(org.springframework.ai.embedding.EmbeddingOptions.class);
+        when(dimOpts.getModel()).thenReturn("   ");
+        when(dimOpts.getDimensions()).thenReturn(1024);
+        EmbeddingRequest dimOptsReq = new EmbeddingRequest(List.of("hello-dim"), dimOpts);
+
+        EmbeddingResponse bypassResp = new EmbeddingResponse(List.of(new Embedding(new float[]{0.2f}, 0)));
+        when(delegate.call(nullTextReq)).thenReturn(bypassResp);
+        when(delegate.call(customOptsReq)).thenReturn(bypassResp);
+        when(delegate.call(dimOptsReq)).thenReturn(bypassResp);
+
+        assertThat(model.call(nullTextReq)).isSameAs(bypassResp);
+        assertThat(model.call(customOptsReq)).isSameAs(bypassResp);
+        assertThat(model.call(dimOptsReq)).isSameAs(bypassResp);
+        verify(delegate).call(nullTextReq);
+        verify(delegate).call(customOptsReq);
+        verify(delegate).call(dimOptsReq);
+
+        when(delegate.embed((String) null)).thenReturn(new float[0]);
+        assertThat(model.embed((String) null)).isEmpty();
+        Document doc = new Document("doc content");
+        when(delegate.embed(doc)).thenReturn(new float[]{0.9f});
+        assertThat(model.embed(doc)).containsExactly(0.9f);
+
+        // Empty/null delegate response throws IllegalStateException
+        EmbeddingRequest emptyRespReq = new EmbeddingRequest(List.of("empty-resp"), null);
+        when(delegate.call(emptyRespReq)).thenReturn(null);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> model.call(emptyRespReq))
+            .isInstanceOf(IllegalStateException.class);
+
+        // Empty float[] from embed is not cached
+        when(delegate.embed("empty-vec")).thenReturn(new float[0]);
+        assertThat(model.embed("empty-vec")).isEmpty();
+        assertThat(model.embed("empty-vec")).isEmpty();
+        verify(delegate, times(2)).embed("empty-vec");
+
+        // TTL=0 disables micro-cache while thread scope still works
+        DeduplicatingEmbeddingModel noTtl = new DeduplicatingEmbeddingModel(delegate, 0L, 1);
+        when(delegate.embed("no-ttl")).thenReturn(new float[]{1.0f});
+        assertThat(noTtl.embed("no-ttl")).containsExactly(1.0f);
+        assertThat(noTtl.embed("no-ttl")).containsExactly(1.0f);
+        verify(delegate, times(2)).embed("no-ttl");
+    }
 }

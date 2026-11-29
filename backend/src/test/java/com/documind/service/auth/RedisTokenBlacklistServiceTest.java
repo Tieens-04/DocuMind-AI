@@ -204,4 +204,52 @@ class RedisTokenBlacklistServiceTest {
         when(valueOperations.multiGet(keys)).thenReturn(Arrays.asList(null, "1", null));
         assertThat(blacklistService.isTokenRevoked("jti-0", sessionId, userId, FIXED_NOW)).isTrue();
     }
+
+    @Test
+    void coversNullAndSingleAxisSessionUserBranchesAndMissingRedisTemplate() {
+        UUID userId = UUID.randomUUID();
+        UUID sessionId = UUID.randomUUID();
+
+        // No-op guard paths
+        blacklistService.revokeSession(null, Duration.ofMinutes(5));
+        blacklistService.revokeSession(sessionId, null);
+        blacklistService.revokeSession(sessionId, Duration.ZERO);
+        blacklistService.revokeSession(sessionId, Duration.ofSeconds(-1));
+        blacklistService.revokeAllUserTokens(null, Duration.ofMinutes(5));
+        blacklistService.revokeAllUserTokens(userId, null);
+        blacklistService.revokeAllUserTokens(userId, Duration.ZERO);
+        blacklistService.revokeAllUserTokens(userId, Duration.ofSeconds(-1));
+        assertThat(blacklistService.isTokenRevoked(null, null, null, null)).isFalse();
+        verifyNoInteractions(redisTemplate);
+
+        // User-only lookup without jti or sessionId
+        when(valueOperations.get("auth:revoke-before:user:" + userId)).thenReturn(null);
+        assertThat(blacklistService.isTokenRevoked(null, null, userId, FIXED_NOW)).isFalse();
+        when(valueOperations.get("auth:revoke-before:user:" + userId))
+            .thenReturn(String.valueOf(FIXED_NOW.toEpochMilli()));
+        assertThat(blacklistService.isTokenRevoked("   ", null, userId, null)).isTrue();
+
+        // Session-only lookup without jti or userId
+        when(redisTemplate.hasKey("auth:revoke:sid:" + sessionId)).thenReturn(Boolean.TRUE);
+        assertThat(blacklistService.isTokenRevoked(null, sessionId, null, FIXED_NOW)).isTrue();
+
+        // Incomplete multiGet response fails closed
+        when(valueOperations.multiGet(anyList())).thenReturn(List.of("only-one"));
+        assertThatThrownBy(() -> blacklistService.isTokenRevoked("jti-x", sessionId, userId, FIXED_NOW))
+            .isInstanceOf(AuthStateStoreUnavailableException.class);
+
+        // revokeSession Redis DataAccessException fails closed
+        doThrow(new DataAccessResourceFailureException("Redis down"))
+            .when(valueOperations).set("auth:revoke:sid:" + sessionId, "1", Duration.ofMinutes(5));
+        assertThatThrownBy(() -> blacklistService.revokeSession(sessionId, Duration.ofMinutes(5)))
+            .isInstanceOf(AuthStateStoreUnavailableException.class);
+
+        // Missing StringRedisTemplate from ObjectProvider fails closed
+        @SuppressWarnings("unchecked")
+        org.springframework.beans.factory.ObjectProvider<StringRedisTemplate> emptyProvider =
+            mock(org.springframework.beans.factory.ObjectProvider.class);
+        RedisTokenBlacklistService unconfigured = new RedisTokenBlacklistService(emptyProvider, monotonicClockMillis);
+        assertThatThrownBy(() -> unconfigured.blacklist("jti-1", Instant.now().plusSeconds(300)))
+            .isInstanceOf(AuthStateStoreUnavailableException.class);
+    }
 }

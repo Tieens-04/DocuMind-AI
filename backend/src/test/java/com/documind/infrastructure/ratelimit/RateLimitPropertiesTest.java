@@ -52,5 +52,20 @@ class RateLimitPropertiesTest {
 
         assertThatThrownBy(() -> new RateLimitProperties.LoginLimits(Duration.ofMinutes(1), 0, 60))
             .isInstanceOf(IllegalArgumentException.class);
+
+        RateLimitProperties withNulls = new RateLimitProperties(true, null, null, null, null);
+        assertThat(withNulls.expirationBuffer()).isEqualTo(Duration.ofSeconds(10));
+        assertThat(withNulls.chat()).isEqualTo(RateLimitProperties.ChatLimits.defaults());
+        assertThat(withNulls.upload()).isEqualTo(RateLimitProperties.UploadLimits.defaults());
+        assertThat(withNulls.login()).isEqualTo(RateLimitProperties.LoginLimits.defaults());
+
+        assertThat(new RateLimitProperties.ChatLimits(null, 1, 2, 3).period()).isEqualTo(Duration.ofMinutes(1));
+        assertThat(new RateLimitProperties.UploadLimits(null, 1, 2).period()).isEqualTo(Duration.ofMinutes(1));
+        assertThat(new RateLimitProperties.LoginLimits(null, 1, 2).period()).isEqualTo(Duration.ofMinutes(1));
+
+        assertThatThrownBy(() -> new RateLimitProperties(true, Duration.ofHours(2), null, null))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RateLimitProperties.ChatLimits(Duration.ofDays(2), 15, 30, 60))
+            .isInstanceOf(IllegalArgumentException.class);
     }
 }

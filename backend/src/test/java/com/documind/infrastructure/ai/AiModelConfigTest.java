@@ -203,4 +203,53 @@ class AiModelConfigTest {
         EmbeddingModel testDouble = org.mockito.Mockito.mock(EmbeddingModel.class);
         assertThat(processor.postProcessAfterInitialization(testDouble, "testEmbeddingModel")).isSameAs(testDouble);
     }
+
+    @Test
+    void coversFallbackNullAndUnmodifiedBranchesInAiModelConfig() {
+        assertThat(AiModelConfig.normalizeBaseUrl(null))
+            .isEqualTo("https://generativelanguage.googleapis.com/v1beta/openai");
+        assertThat(AiModelConfig.normalizeBaseUrl("   "))
+            .isEqualTo("https://generativelanguage.googleapis.com/v1beta/openai");
+        assertThat(AiModelConfig.normalizeBaseUrl("/")).isEqualTo("/");
+        assertThat(AiModelConfig.normalizeCompletionsPath(null)).isEqualTo("/chat/completions");
+        assertThat(AiModelConfig.normalizeCompletionsPath("   ")).isEqualTo("/chat/completions");
+
+        AiModelConfig config = new AiModelConfig();
+        config.closeStreamingHttpClient();
+        try (HttpClient negativeTimeout = config.buildStreamingHttpClient(Duration.ofSeconds(-2));
+             HttpClient nullTimeout = config.buildStreamingHttpClient(null)) {
+            assertThat(negativeTimeout.connectTimeout()).contains(Duration.ofSeconds(10));
+            assertThat(nullTimeout.connectTimeout()).contains(Duration.ofSeconds(10));
+        }
+
+        BeanPostProcessor sanitizer = AiModelConfig.openAiConnectionPropertiesSanitizer();
+        var connProps = new OpenAiConnectionProperties();
+        connProps.setApiKey("gsk_valid");
+        connProps.setBaseUrl("   ");
+        assertThat(sanitizer.postProcessAfterInitialization(connProps, "conn")).isSameAs(connProps);
+
+        var chatPropsWithStreamOpts = new OpenAiChatProperties();
+        chatPropsWithStreamOpts.getOptions().setStreamUsage(Boolean.TRUE);
+        assertThat(sanitizer.postProcessAfterInitialization(chatPropsWithStreamOpts, "chat")).isSameAs(chatPropsWithStreamOpts);
+        assertThat(sanitizer.postProcessAfterInitialization("unrelated", "other")).isEqualTo("unrelated");
+
+        OpenAiApi baseApi = OpenAiApi.builder()
+            .baseUrl("https://api.groq.com/openai")
+            .apiKey("test-groq-key")
+            .build();
+        OpenAiChatModel alreadyStreaming = OpenAiChatModel.builder()
+            .openAiApi(baseApi)
+            .defaultOptions(OpenAiChatOptions.builder().model("m").streamUsage(true).build())
+            .build();
+        assertThat(config.buildGroqChatModel(alreadyStreaming)).isSameAs(alreadyStreaming);
+
+        OpenAiChatModel geminiDefault = config.buildGeminiChatModel(baseApi, alreadyStreaming, null);
+        OpenAiChatOptions defaultOpts = (OpenAiChatOptions) geminiDefault.getDefaultOptions();
+        assertThat(defaultOpts.getModel()).isEqualTo("gemini-3.5-flash");
+        assertThat(defaultOpts.getTemperature()).isEqualTo(0.1d);
+
+        AiProperties blankGeminiFields = new AiProperties(new AiProperties.GeminiProperties(null, null, null, "  ", null));
+        OpenAiChatModel geminiBlankFields = config.buildGeminiChatModel(baseApi, alreadyStreaming, blankGeminiFields);
+        assertThat(((OpenAiChatOptions) geminiBlankFields.getDefaultOptions()).getModel()).isEqualTo("gemini-3.5-flash");
+    }
 }
