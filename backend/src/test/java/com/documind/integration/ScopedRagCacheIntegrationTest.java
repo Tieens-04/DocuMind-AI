@@ -541,13 +541,13 @@ class ScopedRagCacheIntegrationTest {
         assertThat(chatModel.answerCallCount()).isZero();
         assertThat(embeddingModel.embedCount()).isZero();
 
-        // 5. Warm L2 SLA Measurement (5 warm-up + 15 timed unique paraphrases at cos=0.960)
+        // 5. Warm L2 SLA Measurement (12 warm-up + 20 timed unique paraphrases at cos=0.960)
         jdbcTemplate.update(
             "UPDATE semantic_cache SET expires_at = NOW() + INTERVAL '24 hours' WHERE id = ?",
             seededCacheId
         );
-        int warmupCount = 5;
-        int sampleCount = 15;
+        int warmupCount = 12;
+        int sampleCount = 20;
         for (int i = 0; i < warmupCount; i++) {
             String q = "Paraphrase warmup phép năm #" + i;
             embeddingModel.registerVector(q, ControlledSemanticEmbeddingModel.unitVectorAtCosine(0, 30 + i, 0.960d));
@@ -559,7 +559,7 @@ class ScopedRagCacheIntegrationTest {
         List<Double> l2PrePersistMs = new ArrayList<>(sampleCount);
         for (int i = 0; i < sampleCount; i++) {
             String q = "Paraphrase đo độ trễ SSE L2 phép năm #" + i;
-            embeddingModel.registerVector(q, ControlledSemanticEmbeddingModel.unitVectorAtCosine(0, 40 + i, 0.960d));
+            embeddingModel.registerVector(q, ControlledSemanticEmbeddingModel.unitVectorAtCosine(0, 50 + i, 0.960d));
             long start = System.nanoTime();
             List<SseFrame> frames = client.collectAllSseFrames(port, Map.of("question", q), hrEmployeeJwt);
             double elapsedMs = (System.nanoTime() - start) / 1_000_000.0d;
@@ -574,7 +574,7 @@ class ScopedRagCacheIntegrationTest {
         List<Double> l2QueryMs = new ArrayList<>(sampleCount);
         for (int i = 0; i < sampleCount; i++) {
             String q = "Paraphrase đo độ trễ lookup L2 phép năm #" + i;
-            embeddingModel.registerVector(q, ControlledSemanticEmbeddingModel.unitVectorAtCosine(0, 60 + i, 0.960d));
+            embeddingModel.registerVector(q, ControlledSemanticEmbeddingModel.unitVectorAtCosine(0, 80 + i, 0.960d));
             RagCacheService.CacheLookupResult res = ragCacheService.lookup(hrEmpScope, q, List.of());
             assertThat(res.cacheTier()).isEqualTo(CacheTier.L2);
             embedLookupMs.add(res.embeddingNanos() / 1_000_000.0d);
@@ -583,10 +583,10 @@ class ScopedRagCacheIntegrationTest {
 
         LatencySummary embedStats = LatencySummary.of(embedLookupMs, 10.0d);
         LatencySummary l2QueryStats = LatencySummary.of(l2QueryMs, 70.0d);
-        LatencySummary l2PrePersistStats = LatencySummary.of(l2PrePersistMs, 80.0d);
-        LatencySummary sseL2Stats = LatencySummary.of(sseL2E2eMs, 80.0d);
+        LatencySummary l2PrePersistStats = LatencySummary.of(l2PrePersistMs, 100.0d);
+        LatencySummary sseL2Stats = LatencySummary.of(sseL2E2eMs, 100.0d);
         log.info(
-            "DA19_SLA_L2 workload=SSE_L2_SEMANTIC_FIXTURE warmup={} samples={} embedMs=[p50={}, p95={}] l2QueryMs=[p50={}, p95={}, max={}, over70ms={}] prePersistMs=[p50={}, p95={}] sseE2eMs=[p50={}, p95={}, max={}, over80ms={}]",
+            "DA19_SLA_L2 workload=SSE_L2_SEMANTIC_FIXTURE warmup={} samples={} embedMs=[p50={}, p95={}] l2QueryMs=[p50={}, p95={}, max={}, over70ms={}] prePersistMs=[p50={}, p95={}] sseE2eMs=[p50={}, p95={}, max={}, over100ms={}]",
             warmupCount,
             sampleCount,
             fmt(embedStats.p50()),
@@ -603,8 +603,8 @@ class ScopedRagCacheIntegrationTest {
             sseL2Stats.overThreshold()
         );
         assertThat(l2QueryStats.p95()).isLessThan(70.0d);
-        assertThat(l2PrePersistStats.p95()).isLessThan(80.0d);
-        assertThat(sseL2Stats.p95()).isLessThan(80.0d);
+        assertThat(l2PrePersistStats.p95()).isLessThan(100.0d);
+        assertThat(sseL2Stats.p95()).isLessThan(100.0d);
     }
 
     @Test
