@@ -46,6 +46,7 @@
 - **Next.js Documents Upload Queue, Conditional Polling & RBAC Table**: `frontend/src/lib/api/documents.ts`, `frontend/src/app/(workspace)/documents/page.tsx`, `frontend/src/components/documents/document-upload-zone.tsx`, `frontend/src/__tests__/helpers/mock-xhr.ts`, `frontend/src/__tests__/documents-workspace.test.tsx`
 - **Next.js Admin FinOps Dashboard & Users/Departments 2-Tab Governance**: `frontend/src/lib/api/admin.ts`, `frontend/src/app/(workspace)/admin/analytics/page.tsx`, `frontend/src/app/(workspace)/admin/users/page.tsx`, `frontend/src/__tests__/admin-rbac-three-roles.test.tsx`
 - **Full-Stack Docker Packaging & Headed Playwright E2E**: `backend/Dockerfile`, `frontend/Dockerfile`, `docker-compose.yml`, `backend/src/test/java/com/documind/infrastructure/config/DockerComposeHardeningTest.java`, `frontend/playwright.config.ts`, `frontend/e2e/milestone3-fullstack.spec.ts`
+- **Golden Dataset & RAG KPI Evaluation**: `eval/golden_dataset.json`, `eval/BENCHMARK_REPORT.md`, `backend/src/test/java/com/documind/eval/GoldenDatasetLoader.java`, `backend/src/test/java/com/documind/eval/GoldenDatasetSchemaTest.java`, `backend/src/test/java/com/documind/integration/GoldenDatasetKpiBenchmarkTest.java`
 
 ---
 
@@ -67,3 +68,4 @@
 - **HTTP/1.1 SSE Test Harness & Leak-Free Cleanup**: Force `HTTP_1_1`, wrap `HttpResponse<InputStream>` in `try-with-resources` before assertions, and close `HttpClient`/`ExecutorService` with `shutdownNow()` + sink completion in `finally` (`Week2SseTestClient.java`) so early failures never hang Surefire.
 - **TestContext cache cap on low-RAM hosts**: Bound `spring.test.context.cache.maxSize=4` (`backend/src/test/resources/spring.properties`) and keep singleton Testcontainers alive across `@DirtiesContext` so full `verify` suites stay within 8 GiB / no-swap container limits.
 - **Caller-owned `AbortSignal` check over generic `AbortError` matching**: Check `controller.signal.aborted` in frontend `catch` blocks instead of `error.name === 'AbortError'` so internal `refreshAccessToken()` 10s timeout aborts surface as errors rather than hanging UI loading states (`frontend/src/app/(workspace)/chat/page.tsx`).
+- **Per-chunk KPI evidence & audit reconciliation**: Match benchmark Hit@5/MRR@5 evidence against each citation's own `<document>` block or excerpt (never the full system prompt) and assert `audit_logs` counts per cache tier rather than only printing them (`GoldenDatasetKpiBenchmarkTest.java`).
