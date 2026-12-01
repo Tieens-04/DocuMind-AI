@@ -2,12 +2,15 @@ package com.documind.support;
 
 import com.documind.domain.enums.AccessLevel;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.font.PDType0Font;
+import org.apache.pdfbox.text.PDFTextStripper;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -15,9 +18,11 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 
 /**
@@ -83,6 +88,67 @@ public final class SampleEnterpriseCorpusFactory {
                 AccessLevel.PUBLIC
             )
         );
+    }
+
+    /**
+     * Builds the 6-document enterprise corpus for DA-27 Golden Dataset KPI benchmarking:
+     * all 5 Week 1 documents (unchanged) plus the 3-page IT asset & software procurement policy PDF.
+     */
+    public static List<SampleDocumentSpec> buildGoldenEnterpriseCorpus() {
+        List<SampleDocumentSpec> corpus = new ArrayList<>(buildWeek1EnterpriseCorpus());
+        corpus.add(new SampleDocumentSpec(
+            "vn-it-asset-procurement",
+            "vn-it-asset-procurement-policy.pdf",
+            "application/pdf",
+            buildVnItAssetProcurementPdf(),
+            IT_DEPT_ID,
+            AccessLevel.DEPARTMENT
+        ));
+        return List.copyOf(corpus);
+    }
+
+    public static List<String> extractPdfPagesText(byte[] pdfBytes) {
+        try (PDDocument doc = Loader.loadPDF(pdfBytes)) {
+            PDFTextStripper stripper = new PDFTextStripper();
+            int totalPages = doc.getNumberOfPages();
+            List<String> pages = new ArrayList<>(totalPages);
+            for (int page = 1; page <= totalPages; page++) {
+                stripper.setStartPage(page);
+                stripper.setEndPage(page);
+                pages.add(stripper.getText(doc));
+            }
+            return List.copyOf(pages);
+        } catch (IOException ex) {
+            throw new IllegalStateException("Failed to extract PDF pages from sample corpus", ex);
+        }
+    }
+
+    public static String extractPlainText(SampleDocumentSpec spec) {
+        Objects.requireNonNull(spec, "spec must not be null");
+        String lowerName = spec.filename().toLowerCase(Locale.ROOT);
+        if (lowerName.endsWith(".pdf")) {
+            return String.join("\n", extractPdfPagesText(spec.content()));
+        }
+        if (lowerName.endsWith(".docx")) {
+            return extractDocxText(spec.content());
+        }
+        return new String(spec.content(), StandardCharsets.UTF_8);
+    }
+
+    private static String extractDocxText(byte[] docxBytes) {
+        try (ByteArrayInputStream bais = new ByteArrayInputStream(docxBytes);
+             ZipInputStream zis = new ZipInputStream(bais, StandardCharsets.UTF_8)) {
+            ZipEntry entry;
+            while ((entry = zis.getNextEntry()) != null) {
+                if ("word/document.xml".equals(entry.getName())) {
+                    String xml = new String(zis.readAllBytes(), StandardCharsets.UTF_8);
+                    return xml.replaceAll("<[^>]+>", " ").replaceAll("\\s+", " ").trim();
+                }
+            }
+            throw new IllegalStateException("Missing word/document.xml in sample DOCX");
+        } catch (IOException ex) {
+            throw new IllegalStateException("Failed to extract text from sample DOCX", ex);
+        }
     }
 
     public static List<EvalQueryCase> loadWeek1MilestoneQueries(ObjectMapper objectMapper) {
@@ -294,6 +360,29 @@ public final class SampleEnterpriseCorpusFactory {
                 "When an automated rollback occurs or customer-facing availability degrades, the incident commander opens a tracking channel and assigns an incident scribe within 10 minutes. Customer support leadership receives status updates every 30 minutes until full service restoration is confirmed.",
                 "Following resolution of any Severity-1 (P1) or Severity-2 (P2) production incident, the engineering owner must draft and publish a comprehensive blameless postmortem report within 48 hours of service recovery.",
                 "Every postmortem document must contain a minute-by-minute timeline, five-whys root cause analysis, verification test coverage gap assessment, and prioritized Jira corrective actions with named owners and target completion dates."
+            )
+        );
+        return createMultiPagePdf(pages);
+    }
+
+    private static byte[] buildVnItAssetProcurementPdf() {
+        List<List<String>> pages = List.of(
+            List.of(
+                "CHINH SACH CAP PHAT VA MUA SAM TAI SAN CNTT - PHONG CONG NGHE THONG TIN",
+                "Chương 1: Tiêu chuẩn Cấp phát Máy tính Xách tay và Chu kỳ Thay mới",
+                "Nhân sự khối kỹ sư phần mềm và Data Engineer được cấp phát máy tính xách tay cấu hình tối thiểu RAM 32 GB và ổ cứng SSD NVMe 1 TB với hạn mức mua sắm tối đa 55.000.000 VNĐ mỗi thiết bị. Nhân sự khối văn phòng, nhân sự và kinh doanh được trang bị máy tính RAM 16 GB, SSD 512 GB với hạn mức tối đa 28.000.000 VNĐ.",
+                "Chu kỳ thay mới máy tính xách tay tiêu chuẩn tại doanh nghiệp là 36 tháng kể từ ngày bàn giao thiết bị chính thức trên hệ thống quản lý tài sản. Trường hợp pin thiết bị bị chai dung lượng xuống dưới mức 75% trong thời gian còn bảo hành, bộ phận IT Helpdesk sẽ thực hiện thay pin chính hãng miễn phí trong vòng 3 ngày làm việc."
+            ),
+            List.of(
+                "Chương 2: Quy trình Phê duyệt Mua sắm Phần mềm và Giấy phép SaaS",
+                "Mọi yêu cầu mua mới hoặc gia hạn phần mềm, công cụ phát triển và dịch vụ SaaS có tổng giá trị dưới 15.000.000 VNĐ mỗi năm do Trưởng phòng Công nghệ Thông tin trực tiếp phê duyệt trong vòng 2 ngày làm việc. Các gói phần mềm doanh nghiệp từ 15.000.000 VNĐ mỗi năm trở lên phải trải qua vòng thẩm định bảo mật Security Review và được Giám đốc Công nghệ (CTO) phê duyệt trong tối đa 5 ngày làm việc.",
+                "Công ty nghiêm cấm hành vi tự ý mua sắm hoặc sử dụng phần mềm trái phép không qua phê duyệt (Shadow IT) để lưu trữ dữ liệu khách hàng hay mã nguồn nội bộ. Hệ thống quản trị thiết bị MDM tự động quét kiểm kê phần mềm vào lúc 02:00 sáng Chủ nhật hằng tuần và thu hồi giấy phép SaaS không phát sinh đăng nhập quá 45 ngày liên tục."
+            ),
+            List.of(
+                "Chương 3: Xử lý Sự cố, Bàn giao Nghỉ việc và Phạt Mất Thiết bị",
+                "Khi máy tính công ty gặp sự cố phần cứng mức độ khẩn cấp Priority 1 làm gián đoạn hoàn toàn công việc, nhân viên tạo phiếu yêu cầu trên Jira Service Management và được bộ phận IT cấp thiết bị dự phòng tương đương trong vòng 4 giờ làm việc. Mọi thiết bị cấp phát đều được dán tem tài sản và gắn mã định danh phần cứng trên hệ thống MDM.",
+                "Nhân viên chấm dứt hợp đồng lao động phải bàn giao đầy đủ máy tính xách tay, bộ sạc gốc và khóa bảo mật FIDO2 về phòng CNTT trước 17:00 ngày làm việc cuối cùng. Bộ phận IT thực hiện sao lưu dữ liệu công việc và niêm phong lưu trữ trong 30 ngày trước khi tiến hành xóa trắng ổ cứng vĩnh viễn theo tiêu chuẩn NIST SP 800-88.",
+                "Trong trường hợp làm mất hoặc hư hỏng thiết bị ngoài phạm vi bảo hành do lỗi bất cẩn cá nhân, nhân viên phải thông báo ngay cho IT Helpdesk và Trung tâm An ninh mạng (SOC) trong vòng 2 giờ để kích hoạt lệnh xóa dữ liệu từ xa (Remote Wipe). Mức bồi thường tài chính tối đa không vượt quá 50% nguyên giá thiết bị theo biên bản bàn giao ban đầu."
             )
         );
         return createMultiPagePdf(pages);
