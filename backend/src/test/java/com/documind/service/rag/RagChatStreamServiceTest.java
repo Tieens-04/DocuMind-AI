@@ -400,6 +400,15 @@ class RagChatStreamServiceTest {
         assertThat(done.tokenUsage().completionTokens()).isPositive();
         assertThat(done.tokenUsage().totalTokens())
             .isEqualTo(done.tokenUsage().promptTokens() + done.tokenUsage().completionTokens());
+        assertThat(done.ttftMs()).isNotNull().isLessThanOrEqualTo(done.latencyMs());
+    }
+
+    @Test
+    void computeTtftMsReturnsNullWhenNoTokenEmittedAndSupportsNegativeNanoTime() {
+        assertThat(RagChatStreamService.computeTtftMs(-1L, 1_000_000L)).isNull();
+        assertThat(RagChatStreamService.computeTtftMs(-1L, -600_000_000L)).isNull();
+        assertThat(RagChatStreamService.computeTtftMs(-450_000_000L, -600_000_000L)).isEqualTo(150L);
+        assertThat(RagChatStreamService.computeTtftMs(250_000_000L, 100_000_000L)).isEqualTo(150L);
     }
 
     @Test

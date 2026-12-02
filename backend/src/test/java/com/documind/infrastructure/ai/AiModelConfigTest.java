@@ -1,6 +1,8 @@
 package com.documind.infrastructure.ai;
 
+import com.documind.controller.dto.chat.ChatStreamDoneEvent;
 import com.documind.controller.dto.chat.ChatTokenUsageDto;
+import com.documind.domain.enums.CacheTier;
 import com.documind.service.rag.RagProperties;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.client.ChatClient;
@@ -13,6 +15,7 @@ import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.ai.openai.api.OpenAiApi;
 import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.boot.web.reactive.function.client.WebClientCustomizer;
+import org.springframework.mock.env.MockEnvironment;
 import org.springframework.web.reactive.function.client.WebClient;
 
 import java.net.http.HttpClient;
@@ -251,5 +254,42 @@ class AiModelConfigTest {
         AiProperties blankGeminiFields = new AiProperties(new AiProperties.GeminiProperties(null, null, null, "  ", null));
         OpenAiChatModel geminiBlankFields = config.buildGeminiChatModel(baseApi, alreadyStreaming, blankGeminiFields);
         assertThat(((OpenAiChatOptions) geminiBlankFields.getDefaultOptions()).getModel()).isEqualTo("gemini-3.5-flash");
+
+        LoadTestAiProperties loadTestProps = new LoadTestAiProperties(250L, 550L, 8, 50L, 420, 96);
+        ChatClient ltGroq = config.loadTestGroqChatClient(loadTestProps);
+        ChatClient ltGemini = config.loadTestGeminiChatClient(loadTestProps);
+        assertThat(ltGroq).isNotNull();
+        assertThat(ltGemini).isNotNull().isNotSameAs(ltGroq);
+
+        ChatStreamDoneEvent compatEvent = new ChatStreamDoneEvent(
+            null, null, false, "groq", false, CacheTier.NONE, ChatTokenUsageDto.of(10, 5), 120L
+        );
+        assertThat(compatEvent.ttftMs()).isNull();
+        ChatStreamDoneEvent negativeTtftEvent = new ChatStreamDoneEvent(
+            null, null, false, "groq", false, CacheTier.NONE, ChatTokenUsageDto.of(10, 5), -5L, -3L
+        );
+        assertThat(negativeTtftEvent.latencyMs()).isZero();
+        assertThat(negativeTtftEvent.ttftMs()).isZero();
+    }
+
+    @Test
+    void rejectsLoadTestProfileWhenCombinedWithProdProfile() {
+        AiModelConfig config = new AiModelConfig();
+
+        MockEnvironment combined = new MockEnvironment().withProperty("spring.profiles.active", "loadtest,prod");
+        combined.setActiveProfiles("loadtest", "prod");
+        assertThatThrownBy(() -> config.loadTestProdProfileGuard(combined))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("loadtest")
+            .hasMessageContaining("prod");
+
+        MockEnvironment devLoadTest = new MockEnvironment();
+        devLoadTest.setActiveProfiles("dev", "loadtest");
+        assertThat(config.loadTestProdProfileGuard(devLoadTest)).isNotNull();
+
+        MockEnvironment prodOnly = new MockEnvironment();
+        prodOnly.setActiveProfiles("prod");
+        AiModelConfig.assertLoadTestNotCombinedWithProd(prodOnly);
+        AiModelConfig.assertLoadTestNotCombinedWithProd(null);
     }
 }

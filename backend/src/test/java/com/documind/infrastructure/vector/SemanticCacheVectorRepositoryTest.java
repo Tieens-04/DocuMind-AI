@@ -259,5 +259,25 @@ class SemanticCacheVectorRepositoryTest {
         assertThatThrownBy(() -> chunkRepo.explainFilteredCosineSearch(deptId, unitVec1024(), 0))
             .isInstanceOf(IllegalArgumentException.class);
         assertThat(chunkRepo.explainFilteredCosineSearch(deptId, unitVec1024(), 5)).containsExactly("Index Scan");
+
+        // Verify transaction-scoped hnsw.ef_search clamping and SET LOCAL SQL emission
+        JdbcClient efJdbc = mock(JdbcClient.class);
+        JdbcClient.StatementSpec efSpec = mock(JdbcClient.StatementSpec.class, Mockito.RETURNS_SELF);
+        JdbcClient.MappedQuerySpec<SemanticCacheEntry> efQuery = mock(JdbcClient.MappedQuerySpec.class);
+        when(efJdbc.sql(anyString())).thenReturn(efSpec);
+        when(efSpec.query(any(RowMapper.class))).thenReturn(efQuery);
+        when(efQuery.optional()).thenReturn(Optional.empty());
+        PlatformTransactionManager efTx = mock(PlatformTransactionManager.class);
+        when(efTx.getTransaction(any(TransactionDefinition.class))).thenAnswer(inv -> new SimpleTransactionStatus());
+        ObjectProvider<JdbcClient> efJdbcProvider = mock(ObjectProvider.class);
+        ObjectProvider<PlatformTransactionManager> efTxProvider = mock(ObjectProvider.class);
+        when(efJdbcProvider.getObject()).thenReturn(efJdbc);
+        when(efTxProvider.getIfAvailable()).thenReturn(efTx);
+
+        SemanticCacheVectorRepository tunedRepo = new SemanticCacheVectorRepository(
+            efJdbcProvider, efTxProvider, new ObjectMapper().findAndRegisterModules(), 32
+        );
+        assertThat(tunedRepo.findBestMatchWithoutIncrement("PUBLIC", 1L, unitVec1024(), 0.94d)).isEmpty();
+        verify(efJdbc).sql("SET LOCAL hnsw.iterative_scan = 'relaxed_order'; SET LOCAL hnsw.ef_search = 32");
     }
 }

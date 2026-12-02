@@ -888,4 +888,20 @@ class RagCacheServiceTest {
             anyString()
         );
     }
+
+    @Test
+    void globalAdminLookupUsesAuthoritativeDbVersionWhenRedisMirrorLags() {
+        RbacVectorScope globalAdmin = globalAdminScope();
+        String question = "Tổng hợp chính sách toàn công ty?";
+
+        when(departmentRepository.sumCacheVersions()).thenReturn(10L);
+        when(valueOps.multiGet(anyList())).thenReturn(Arrays.asList("9", null));
+
+        RagCacheService.L1LookupResult result = service.lookupL1(globalAdmin, question, List.of(), null);
+
+        assertThat(result.isHit()).isFalse();
+        assertThat(result.capturedVersion()).isEqualTo(10L);
+        verify(departmentRepository, times(1)).sumCacheVersions();
+        verify(valueOps, never()).get(RagCacheService.GLOBAL_VERSION_KEY);
+    }
 }
