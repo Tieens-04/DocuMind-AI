@@ -30,11 +30,11 @@ spring:
     password: ${POSTGRES_PASSWORD:documind_secret}
     driver-class-name: org.postgresql.Driver
     hikari:
-      maximum-pool-size: 20
-      minimum-idle: 5
-      connection-timeout: 5000
+      maximum-pool-size: ${HIKARI_MAX_POOL_SIZE:20}
+      minimum-idle: ${HIKARI_MIN_IDLE:5}
+      connection-timeout: ${HIKARI_CONNECTION_TIMEOUT_MS:5000}
       # Session-level init SQL requires session pooling; switch to transaction-scoped SET LOCAL if behind PgBouncer transaction pooling
-      connection-init-sql: SET hnsw.iterative_scan = 'relaxed_order'
+      connection-init-sql: SET hnsw.iterative_scan = 'relaxed_order'; SET hnsw.ef_search = ${PGVECTOR_HNSW_EF_SEARCH:40}
   jpa:
     open-in-view: false
     hibernate:
@@ -145,9 +145,9 @@ documind:
       max-chunks-per-document: 10000
     worker:
       enabled: true
-      max-concurrent-documents: 10
+      max-concurrent-documents: ${INGESTION_MAX_CONCURRENT_DOCS:10}
       batch-size: 50
-      max-concurrent-batches: 10
+      max-concurrent-batches: ${INGESTION_MAX_CONCURRENT_BATCHES:10}
       max-attempts: 3
       initial-backoff: 500ms
       backoff-multiplier: 2.0
@@ -160,6 +160,7 @@ documind:
       similarity-threshold: ${RAG_SIMILARITY_THRESHOLD:0.58}
       overfetch-multiplier: 2
       max-excerpt-chars: 500
+      hnsw-ef-search: ${PGVECTOR_HNSW_EF_SEARCH:40}
       hybrid:
         enabled: ${RAG_HYBRID_ENABLED:true}
         rrf-k: ${RAG_HYBRID_RRF_K:60}
