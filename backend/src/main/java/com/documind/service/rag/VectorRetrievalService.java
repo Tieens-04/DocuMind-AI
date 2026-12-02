@@ -7,6 +7,8 @@ import com.documind.domain.enums.DocumentStatus;
 import com.documind.exception.InvalidChatRequestException;
 import com.documind.infrastructure.security.DocumentPreviewTokenService;
 import com.documind.infrastructure.storage.MinioStorageService;
+import com.documind.infrastructure.vector.DocumentChunkFtsRepository;
+import com.documind.infrastructure.vector.DocumentChunkFtsRepository.FtsChunkHit;
 import com.documind.repository.DocumentRepository;
 import com.documind.service.document.CallerContext;
 import com.documind.service.ingestion.ChunkMetadataKeys;
@@ -18,12 +20,16 @@ import org.springframework.ai.vectorstore.SearchRequest;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.ai.vectorstore.filter.Filter;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataAccessException;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Service;
 
 import java.text.Normalizer;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -51,6 +57,7 @@ public class VectorRetrievalService {
 
     private final ObjectProvider<VectorStore> vectorStoreProvider;
     private final ObjectProvider<DocumentRepository> documentRepositoryProvider;
+    private final ObjectProvider<DocumentChunkFtsRepository> ftsRepositoryProvider;
     private final DocumentPreviewTokenService previewTokenService;
     private final RbacVectorFilterFactory rbacVectorFilterFactory;
     private final RagProperties properties;
@@ -62,11 +69,31 @@ public class VectorRetrievalService {
         RbacVectorFilterFactory rbacVectorFilterFactory,
         RagProperties properties
     ) {
+        this(
+            vectorStoreProvider,
+            documentRepositoryProvider,
+            previewTokenService,
+            rbacVectorFilterFactory,
+            properties,
+            null
+        );
+    }
+
+    @Autowired
+    public VectorRetrievalService(
+        ObjectProvider<VectorStore> vectorStoreProvider,
+        ObjectProvider<DocumentRepository> documentRepositoryProvider,
+        DocumentPreviewTokenService previewTokenService,
+        RbacVectorFilterFactory rbacVectorFilterFactory,
+        RagProperties properties,
+        ObjectProvider<DocumentChunkFtsRepository> ftsRepositoryProvider
+    ) {
         this.vectorStoreProvider = Objects.requireNonNull(vectorStoreProvider, "vectorStoreProvider must not be null");
         this.documentRepositoryProvider = Objects.requireNonNull(documentRepositoryProvider, "documentRepositoryProvider must not be null");
         this.previewTokenService = Objects.requireNonNull(previewTokenService, "previewTokenService must not be null");
         this.rbacVectorFilterFactory = Objects.requireNonNull(rbacVectorFilterFactory, "rbacVectorFilterFactory must not be null");
         this.properties = Objects.requireNonNull(properties, "properties must not be null");
+        this.ftsRepositoryProvider = ftsRepositoryProvider;
     }
 
     /**
@@ -111,31 +138,128 @@ public class VectorRetrievalService {
 
     private List<RetrievedChunk> retrieveWithVerifiedScope(String question, RbacVectorScope rbacScope) {
         String normalizedQuestion = normalizeQuery(question);
-        double threshold = properties.retrieval().similarityThreshold();
+        RagProperties.RetrievalProperties retrieval = properties.retrieval();
+        RagProperties.HybridProperties hybrid = retrieval.hybrid();
+        double threshold = retrieval.similarityThreshold();
+        DocumentChunkFtsRepository ftsRepository = hybrid.enabled() ? resolveFtsRepository() : null;
+        boolean hybridActive = ftsRepository != null;
+        double vectorThreshold = hybridActive ? Math.min(threshold, hybrid.rescueVectorThreshold()) : threshold;
 
         SearchRequest searchRequest = SearchRequest.builder()
             .query(normalizedQuestion)
-            .topK(properties.retrieval().candidateFetchLimit())
-            .similarityThreshold(threshold)
+            .topK(retrieval.candidateFetchLimit())
+            .similarityThreshold(vectorThreshold)
             .filterExpression(rbacScope.filterExpression())
             .build();
 
         List<Document> rawHits = vectorStoreProvider.getObject().similaritySearch(searchRequest);
-        if (rawHits == null || rawHits.isEmpty()) {
+        Map<String, CandidateMergeEntry> mergedByChunkId = new LinkedHashMap<>();
+
+        if (rawHits != null) {
+            int vectorRank = 0;
+            for (Document hit : rawHits) {
+                ParsedCandidate parsed = parseAndAuthorizeCandidate(hit, rbacScope);
+                if (parsed != null && parsed.similarityScore() >= vectorThreshold) {
+                    vectorRank++;
+                    final int assignedRank = vectorRank;
+                    mergedByChunkId.computeIfAbsent(parsed.chunkId(), id -> new CandidateMergeEntry(parsed, assignedRank));
+                }
+            }
+        }
+
+        HybridQueryParser.ParsedHybridQuery parsedQuery = hybridActive
+            ? HybridQueryParser.parse(normalizedQuestion)
+            : new HybridQueryParser.ParsedHybridQuery(List.of(), List.of());
+
+        List<UUID> vectorCandidateIds = new ArrayList<>(mergedByChunkId.size());
+        for (String chunkId : mergedByChunkId.keySet()) {
+            UUID parsedChunkId = parseUuid(chunkId);
+            if (parsedChunkId != null) {
+                vectorCandidateIds.add(parsedChunkId);
+            }
+        }
+
+        boolean shouldQueryFts = hybridActive
+            && (parsedQuery.hasStructuredCodes()
+                || (!vectorCandidateIds.isEmpty() && (parsedQuery.hasScopedCodes() || parsedQuery.hasContentTerms())));
+
+        if (shouldQueryFts) {
+            List<FtsChunkHit> ftsHits = List.of();
+            try {
+                ftsHits = ftsRepository.search(
+                    rbacScope,
+                    parsedQuery.structuredCodes(),
+                    parsedQuery.scopedCodes(),
+                    parsedQuery.contentTerms(),
+                    vectorCandidateIds,
+                    retrieval.ftsCandidateFetchLimit()
+                );
+            } catch (DataAccessException ex) {
+                String rootCause = ex.getMostSpecificCause() != null
+                    ? ex.getMostSpecificCause().getMessage()
+                    : ex.getMessage();
+                log.warn("Hybrid FTS search failed; falling back to vector-only candidates: {}", rootCause);
+            }
+            int ftsRank = 0;
+            for (FtsChunkHit hit : ftsHits) {
+                ParsedCandidate parsed = parseAndAuthorizeFtsCandidate(hit, rbacScope);
+                if (parsed != null) {
+                    ftsRank++;
+                    final int assignedRank = ftsRank;
+                    mergedByChunkId.compute(parsed.chunkId(), (id, existing) ->
+                        existing == null
+                            ? new CandidateMergeEntry(parsed, 0, hit, assignedRank)
+                            : existing.withFts(hit, assignedRank)
+                    );
+                }
+            }
+        }
+
+        if (mergedByChunkId.isEmpty()) {
             return List.of();
         }
 
-        List<ParsedCandidate> candidates = new ArrayList<>(rawHits.size());
+        List<FusedCandidate> admitted = new ArrayList<>(mergedByChunkId.size());
         Set<UUID> documentIds = new LinkedHashSet<>();
-        for (Document hit : rawHits) {
-            ParsedCandidate parsed = parseAndAuthorizeCandidate(hit, rbacScope);
-            if (parsed != null && parsed.similarityScore() >= threshold) {
-                candidates.add(parsed);
-                documentIds.add(parsed.documentId());
+        int rrfK = hybrid.rrfK();
+        int totalTerms = parsedQuery.contentTerms().size();
+
+        for (CandidateMergeEntry entry : mergedByChunkId.values()) {
+            ParsedCandidate candidate = entry.vectorCandidate != null ? entry.vectorCandidate : entry.ftsCandidate;
+            boolean gate1 = entry.vectorRank > 0 && candidate.similarityScore() >= threshold;
+            boolean gate2Structured = entry.ftsHit != null && entry.ftsHit.structuredCodeMatch();
+            boolean gate2Scoped = entry.vectorRank > 0
+                && candidate.similarityScore() >= hybrid.rescueVectorThreshold()
+                && entry.ftsHit != null
+                && entry.ftsHit.scopedCodeMatch();
+            boolean gate2 = gate2Structured || gate2Scoped;
+            boolean gate3 = entry.vectorRank > 0
+                && candidate.similarityScore() >= hybrid.rescueVectorThreshold()
+                && entry.ftsHit != null
+                && totalTerms >= hybrid.rescueMinMatchedTerms()
+                && entry.ftsHit.matchedTermCount() >= hybrid.rescueMinMatchedTerms()
+                && ((double) entry.ftsHit.matchedTermCount() / totalTerms) >= hybrid.rescueMinTermCoverage();
+
+            if (!gate1 && !gate2 && !gate3) {
+                continue;
             }
+            double rrfScore = (entry.vectorRank > 0 ? 1.0d / (rrfK + entry.vectorRank) : 0.0d)
+                + (entry.ftsRank > 0 ? 1.0d / (rrfK + entry.ftsRank) : 0.0d);
+            admitted.add(new FusedCandidate(candidate, rrfScore, gate2));
+            documentIds.add(candidate.documentId());
         }
-        if (candidates.isEmpty()) {
+
+        if (admitted.isEmpty()) {
             return List.of();
+        }
+
+        if (hybridActive) {
+            admitted.sort(
+                Comparator.comparingDouble(FusedCandidate::rrfScore).reversed()
+                    .thenComparing(FusedCandidate::exactCodeMatch, Comparator.reverseOrder())
+                    .thenComparing(Comparator.comparingDouble((FusedCandidate c) -> c.candidate().similarityScore()).reversed())
+                    .thenComparing(c -> c.candidate().chunkId())
+            );
         }
 
         Map<UUID, DocumentEntity> parentsById = documentRepositoryProvider.getObject()
@@ -144,14 +268,15 @@ public class VectorRetrievalService {
             .collect(Collectors.toMap(DocumentEntity::getId, Function.identity(), (a, b) -> a));
 
         Map<UUID, Optional<String>> presignedUrlMemo = new HashMap<>();
-        int topK = properties.retrieval().topK();
-        int maxExcerptChars = properties.retrieval().maxExcerptChars();
-        List<RetrievedChunk> verified = new ArrayList<>(Math.min(topK, candidates.size()));
+        int topK = retrieval.topK();
+        int maxExcerptChars = retrieval.maxExcerptChars();
+        List<RetrievedChunk> verified = new ArrayList<>(Math.min(topK, admitted.size()));
 
-        for (ParsedCandidate candidate : candidates) {
+        for (FusedCandidate fused : admitted) {
             if (verified.size() >= topK) {
                 break;
             }
+            ParsedCandidate candidate = fused.candidate();
             DocumentEntity parent = parentsById.get(candidate.documentId());
             if (!isEligibleChunk(rbacScope, parent, candidate)) {
                 continue;
@@ -192,6 +317,10 @@ public class VectorRetrievalService {
         }
 
         return List.copyOf(verified);
+    }
+
+    private DocumentChunkFtsRepository resolveFtsRepository() {
+        return ftsRepositoryProvider != null ? ftsRepositoryProvider.getIfAvailable() : null;
     }
 
     static String normalizeQuery(String rawQuestion) {
@@ -265,28 +394,7 @@ public class VectorRetrievalService {
 
         UUID chunkDepartmentId = parseUuid(metadata.get(ChunkMetadataKeys.DEPARTMENT_ID));
         AccessLevel chunkAccessLevel = parseAccessLevel(metadata.get(ChunkMetadataKeys.ACCESS_LEVEL));
-        if (chunkDepartmentId == null || chunkAccessLevel == null) {
-            log.error(
-                "SECURITY_ALERT action=VECTOR_CHUNK_INVALID_RBAC_METADATA chunkId={} documentId={} actorUserId={} actorRole={}",
-                hit.getId(),
-                documentId,
-                rbacScope.caller().userId(),
-                rbacScope.caller().role()
-            );
-            return null;
-        }
-        if (!rbacScope.allows(chunkDepartmentId, chunkAccessLevel)) {
-            log.error(
-                "SECURITY_ALERT action=VECTOR_RBAC_POST_FILTER_DROP reason=CHUNK_METADATA_UNAUTHORIZED chunkId={} documentId={} actorUserId={} actorRole={} actorDeptId={} filterDeptId={} chunkDeptId={} chunkAccessLevel={}",
-                hit.getId(),
-                documentId,
-                rbacScope.caller().userId(),
-                rbacScope.caller().role(),
-                rbacScope.caller().departmentId(),
-                rbacScope.filterDepartmentId(),
-                chunkDepartmentId,
-                chunkAccessLevel
-            );
+        if (!isAuthorizedChunkMetadata(hit.getId(), documentId, chunkDepartmentId, chunkAccessLevel, rbacScope)) {
             return null;
         }
 
@@ -408,6 +516,68 @@ public class VectorRetrievalService {
         return prefix + ELLIPSIS;
     }
 
+    private static ParsedCandidate parseAndAuthorizeFtsCandidate(FtsChunkHit hit, RbacVectorScope rbacScope) {
+        if (hit == null || hit.chunkId() == null || hit.documentId() == null || hit.docVersion() < 1) {
+            return null;
+        }
+        if (!isAuthorizedChunkMetadata(hit.chunkId(), hit.documentId(), hit.departmentId(), hit.accessLevel(), rbacScope)) {
+            return null;
+        }
+        Integer pageNumber = hit.pageNumber() != null && hit.pageNumber() >= 1 ? hit.pageNumber() : null;
+        return new ParsedCandidate(
+            hit.chunkId(),
+            hit.documentId(),
+            hit.departmentId(),
+            hit.accessLevel(),
+            hit.docVersion(),
+            Math.max(0, hit.chunkIndex()),
+            pageNumber,
+            hit.sectionHeading(),
+            normalizeFtsScore(hit.ftsRankScore()),
+            hit.content() != null ? hit.content() : ""
+        );
+    }
+
+    private static boolean isAuthorizedChunkMetadata(
+        String chunkId,
+        UUID documentId,
+        UUID chunkDepartmentId,
+        AccessLevel chunkAccessLevel,
+        RbacVectorScope rbacScope
+    ) {
+        if (chunkDepartmentId == null || chunkAccessLevel == null) {
+            log.error(
+                "SECURITY_ALERT action=VECTOR_CHUNK_INVALID_RBAC_METADATA chunkId={} documentId={} actorUserId={} actorRole={}",
+                chunkId,
+                documentId,
+                rbacScope.caller().userId(),
+                rbacScope.caller().role()
+            );
+            return false;
+        }
+        if (!rbacScope.allows(chunkDepartmentId, chunkAccessLevel)) {
+            log.error(
+                "SECURITY_ALERT action=VECTOR_RBAC_POST_FILTER_DROP reason=CHUNK_METADATA_UNAUTHORIZED chunkId={} documentId={} actorUserId={} actorRole={} actorDeptId={} filterDeptId={} chunkDeptId={} chunkAccessLevel={}",
+                chunkId,
+                documentId,
+                rbacScope.caller().userId(),
+                rbacScope.caller().role(),
+                rbacScope.caller().departmentId(),
+                rbacScope.filterDepartmentId(),
+                chunkDepartmentId,
+                chunkAccessLevel
+            );
+            return false;
+        }
+        return true;
+    }
+
+    /** Maps normalized PostgreSQL {@code ts_rank_cd} score into {@code [0.80, 0.99]} for FTS-only citations (not raw cosine). */
+    static double normalizeFtsScore(double ftsRankScore) {
+        double clamped = Double.isFinite(ftsRankScore) ? Math.max(0.0d, Math.min(1.0d, ftsRankScore)) : 0.0d;
+        return Math.min(0.99d, 0.80d + 0.19d * clamped);
+    }
+
     private record ParsedCandidate(
         String chunkId,
         UUID documentId,
@@ -420,5 +590,35 @@ public class VectorRetrievalService {
         double similarityScore,
         String content
     ) {
+    }
+
+    private static final class CandidateMergeEntry {
+        private final ParsedCandidate vectorCandidate;
+        private final int vectorRank;
+        private ParsedCandidate ftsCandidate;
+        private FtsChunkHit ftsHit;
+        private int ftsRank;
+
+        private CandidateMergeEntry(ParsedCandidate vectorCandidate, int vectorRank) {
+            this.vectorCandidate = vectorCandidate;
+            this.vectorRank = vectorRank;
+        }
+
+        private CandidateMergeEntry(ParsedCandidate ftsCandidate, int vectorRank, FtsChunkHit ftsHit, int ftsRank) {
+            this.vectorCandidate = null;
+            this.vectorRank = vectorRank;
+            this.ftsCandidate = ftsCandidate;
+            this.ftsHit = ftsHit;
+            this.ftsRank = ftsRank;
+        }
+
+        private CandidateMergeEntry withFts(FtsChunkHit hit, int rank) {
+            this.ftsHit = hit;
+            this.ftsRank = rank;
+            return this;
+        }
+    }
+
+    private record FusedCandidate(ParsedCandidate candidate, double rrfScore, boolean exactCodeMatch) {
     }
 }
