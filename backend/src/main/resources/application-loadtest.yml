@@ -1,0 +1,44 @@
+# Load-test profile: keeps JWT, Redis, bge-m3, pgvector/FTS, MinIO, and Bucket4j CAS live
+# while substituting external LLM HTTP calls with a non-blocking reactive ChatModel simulator.
+spring:
+  datasource:
+    hikari:
+      maximum-pool-size: ${HIKARI_MAX_POOL_SIZE:32}
+      minimum-idle: ${HIKARI_MIN_IDLE:8}
+      connection-timeout: ${HIKARI_CONNECTION_TIMEOUT_MS:10000}
+  data:
+    redis:
+      timeout: ${REDIS_TIMEOUT:1500ms}
+      connect-timeout: ${REDIS_CONNECT_TIMEOUT:1s}
+
+documind:
+  security:
+    dev-caller-fallback:
+      enabled: false
+  ai:
+    loadtest:
+      ttft-delay-ms: ${LOADTEST_LLM_TTFT_MS:250}
+      stream-duration-ms: ${LOADTEST_LLM_STREAM_MS:550}
+      chunk-count: ${LOADTEST_LLM_CHUNKS:8}
+      rewrite-delay-ms: ${LOADTEST_LLM_REWRITE_MS:50}
+      prompt-tokens: ${LOADTEST_LLM_PROMPT_TOKENS:420}
+      completion-tokens: ${LOADTEST_LLM_COMPLETION_TOKENS:96}
+  ingestion:
+    worker:
+      max-concurrent-documents: ${INGESTION_MAX_CONCURRENT_DOCS:4}
+      max-concurrent-batches: ${INGESTION_MAX_CONCURRENT_BATCHES:2}
+  rag:
+    sse:
+      timeout: ${RAG_SSE_TIMEOUT:90s}
+  rate-limit:
+    enabled: true
+    chat:
+      viewer-limit: ${LOADTEST_RATE_LIMIT_CHAT_VIEWER:10000}
+      manager-limit: ${LOADTEST_RATE_LIMIT_CHAT_MANAGER:10000}
+      admin-limit: ${LOADTEST_RATE_LIMIT_CHAT_ADMIN:10000}
+    upload:
+      manager-limit: ${LOADTEST_RATE_LIMIT_UPLOAD_MANAGER:10000}
+      admin-limit: ${LOADTEST_RATE_LIMIT_UPLOAD_ADMIN:10000}
+    login:
+      ip-email-limit: ${LOADTEST_RATE_LIMIT_LOGIN_IP_EMAIL:10000}
+      ip-limit: ${LOADTEST_RATE_LIMIT_LOGIN_IP:10000}

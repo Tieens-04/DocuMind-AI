@@ -13,7 +13,11 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -208,6 +212,76 @@ class RateLimitServiceTest {
         try (RateLimitService fallbackService = new RateLimitService(factoryProvider, null, RateLimitProperties.defaults())) {
             assertThatThrownBy(fallbackService::ensureState)
                 .isInstanceOf(io.lettuce.core.RedisException.class);
+        }
+    }
+
+    @Test
+    void failsFastWhenStripeLockTimesOutOrCallerThreadIsInterrupted() throws Exception {
+        RedisURI boundedUri = RedisURI.builder()
+            .withHost("localhost")
+            .withPort(6380)
+            .withTimeout(Duration.ofMillis(120))
+            .build();
+        RedisClient redisClient = mock(RedisClient.class);
+
+        try (RateLimitService service = new RateLimitService(
+            redisClient,
+            boundedUri,
+            () -> null,
+            RateLimitProperties.defaults(),
+            Duration.ofMillis(500)
+        )) {
+            String key = RateLimitService.buildBucketKey(RateLimitOperation.CHAT, CALLER);
+            ReentrantLock stripeLock = service.lockForKey(key);
+            CountDownLatch held = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            Thread holder = Thread.ofVirtual().start(() -> {
+                stripeLock.lock();
+                try {
+                    held.countDown();
+                    release.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    stripeLock.unlock();
+                }
+            });
+
+            try {
+                assertThat(held.await(2, TimeUnit.SECONDS)).isTrue();
+
+                long startedNanos = System.nanoTime();
+                assertThatThrownBy(() -> service.consume(
+                    RateLimitOperation.CHAT, CALLER, CALLER.departmentId(), "/api/v1/chat/stream"
+                ))
+                    .isInstanceOf(RateLimitStoreUnavailableException.class);
+                long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos);
+                assertThat(elapsedMs).isGreaterThanOrEqualTo(80L).isLessThan(2000L);
+
+                AtomicBoolean interruptedAfterCatch = new AtomicBoolean(false);
+                AtomicReference<Throwable> thrown = new AtomicReference<>();
+                CountDownLatch workerDone = new CountDownLatch(1);
+                Thread waiter = Thread.ofVirtual().start(() -> {
+                    Thread.currentThread().interrupt();
+                    try {
+                        service.consume(RateLimitOperation.CHAT, CALLER, CALLER.departmentId(), "/api/v1/chat/stream");
+                    } catch (Throwable ex) {
+                        thrown.set(ex);
+                        interruptedAfterCatch.set(Thread.currentThread().isInterrupted());
+                    } finally {
+                        Thread.interrupted();
+                        workerDone.countDown();
+                    }
+                });
+
+                assertThat(workerDone.await(2, TimeUnit.SECONDS)).isTrue();
+                waiter.join(2000);
+                assertThat(thrown.get()).isInstanceOf(RateLimitStoreUnavailableException.class);
+                assertThat(interruptedAfterCatch.get()).isTrue();
+            } finally {
+                release.countDown();
+                holder.join(2000);
+            }
         }
     }
 }

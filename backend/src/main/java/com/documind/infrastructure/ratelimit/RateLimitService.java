@@ -54,6 +54,7 @@ import java.util.function.Supplier;
 public class RateLimitService implements AutoCloseable {
 
     public static final String KEY_PREFIX = "documind:ratelimit:";
+    private static final int KEY_LOCK_STRIPES = 1024;
     private static final Duration DEFAULT_COMMAND_TIMEOUT = Duration.ofMillis(500);
     private static final Duration DEFAULT_CONNECT_BACKOFF = Duration.ofMillis(500);
     private static final long NANOS_PER_SECOND = 1_000_000_000L;
@@ -65,6 +66,7 @@ public class RateLimitService implements AutoCloseable {
     private final RedisURI fixedRedisUri;
     private final Duration connectFailureBackoff;
     private final ReentrantLock connectionLock = new ReentrantLock();
+    private final ReentrantLock[] keyLocks = createKeyLocks();
 
     private RedisClient ownedFallbackClient;
     private volatile ActiveLimiterState activeState;
@@ -150,6 +152,7 @@ public class RateLimitService implements AutoCloseable {
 
         ConsumptionProbe probe;
         ActiveLimiterState observedState = null;
+        ReentrantLock keyLock = acquireKeyLock(key);
         try {
             observedState = ensureState();
             BucketProxy bucket = observedState.proxyManager().builder().build(key, () -> desiredConfig);
@@ -163,6 +166,8 @@ public class RateLimitService implements AutoCloseable {
         } catch (RedisException | TimeoutException ex) {
             evictBrokenConnectionIfSame(observedState);
             throw new RateLimitStoreUnavailableException("Rate limiting store is temporarily unavailable", ex);
+        } finally {
+            keyLock.unlock();
         }
 
         if (!probe.isConsumed()) {
@@ -224,6 +229,7 @@ public class RateLimitService implements AutoCloseable {
                 .build())
             .build();
         ActiveLimiterState observedState = null;
+        ReentrantLock keyLock = acquireKeyLock(key);
         try {
             observedState = ensureState();
             BucketProxy bucket = observedState.proxyManager().builder().build(key, () -> desiredConfig);
@@ -245,6 +251,8 @@ public class RateLimitService implements AutoCloseable {
         } catch (RedisException | TimeoutException ex) {
             evictBrokenConnectionIfSame(observedState);
             throw new RateLimitStoreUnavailableException("Rate limiting store is temporarily unavailable", ex);
+        } finally {
+            keyLock.unlock();
         }
     }
 
@@ -256,6 +264,7 @@ public class RateLimitService implements AutoCloseable {
                 .build())
             .build();
         ActiveLimiterState observedState = null;
+        ReentrantLock keyLock = acquireKeyLock(key);
         try {
             observedState = ensureState();
             BucketProxy bucket = observedState.proxyManager().builder().build(key, () -> desiredConfig);
@@ -269,6 +278,8 @@ public class RateLimitService implements AutoCloseable {
         } catch (RedisException | TimeoutException ex) {
             evictBrokenConnectionIfSame(observedState);
             throw new RateLimitStoreUnavailableException("Rate limiting store is temporarily unavailable", ex);
+        } finally {
+            keyLock.unlock();
         }
     }
 
@@ -378,6 +389,46 @@ public class RateLimitService implements AutoCloseable {
         String deptSegment = caller.departmentId() != null ? caller.departmentId().toString() : "none";
         String roleSegment = caller.role() != null ? caller.role().name() : Role.STANDARD_EMPLOYEE.name();
         return KEY_PREFIX + operation.keySegment() + ":anon:" + deptSegment + ":" + roleSegment;
+    }
+
+    private static ReentrantLock[] createKeyLocks() {
+        ReentrantLock[] locks = new ReentrantLock[KEY_LOCK_STRIPES];
+        for (int i = 0; i < locks.length; i++) {
+            locks[i] = new ReentrantLock();
+        }
+        return locks;
+    }
+
+    private ReentrantLock acquireKeyLock(String key) {
+        ReentrantLock keyLock = lockForKey(key);
+        long timeoutMs = resolveLockTimeout().toMillis();
+        try {
+            if (!keyLock.tryLock(timeoutMs, TimeUnit.MILLISECONDS)) {
+                throw new RateLimitStoreUnavailableException("Rate limiting store is temporarily unavailable");
+            }
+            return keyLock;
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new RateLimitStoreUnavailableException("Rate limiting store is temporarily unavailable", ex);
+        }
+    }
+
+    private Duration resolveLockTimeout() {
+        if (fixedRedisUri != null) {
+            return resolveEffectiveTimeout(fixedRedisUri.getTimeout());
+        }
+        LettuceConnectionFactory factory = connectionFactoryProvider != null
+            ? connectionFactoryProvider.getIfAvailable()
+            : null;
+        if (factory != null && factory.getClientConfiguration() != null) {
+            return resolveEffectiveTimeout(factory.getClientConfiguration().getCommandTimeout());
+        }
+        return DEFAULT_COMMAND_TIMEOUT;
+    }
+
+    ReentrantLock lockForKey(String key) {
+        // Single-node optimization: serializes concurrent Bucket4j Lua EVAL CAS retries on a hot key
+        return keyLocks[Math.floorMod(key.hashCode(), KEY_LOCK_STRIPES)];
     }
 
     @PreDestroy

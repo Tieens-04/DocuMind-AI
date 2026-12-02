@@ -15,6 +15,9 @@ import org.springframework.boot.web.reactive.function.client.WebClientCustomizer
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
+import org.springframework.context.annotation.Profile;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 import org.springframework.http.client.reactive.JdkClientHttpConnector;
 
 import java.net.http.HttpClient;
@@ -104,17 +107,45 @@ public class AiModelConfig {
 
     @Bean
     @Primary
+    @Profile("!loadtest")
     public ChatClient groqChatClient(OpenAiChatModel openAiChatModel) {
         return ChatClient.create(buildGroqChatModel(openAiChatModel));
     }
 
     @Bean("geminiChatClient")
+    @Profile("!loadtest")
     public ChatClient geminiChatClient(
         OpenAiApi baseOpenAiApi,
         OpenAiChatModel baseChatModel,
         AiProperties aiProperties
     ) {
         return ChatClient.create(buildGeminiChatModel(baseOpenAiApi, baseChatModel, aiProperties));
+    }
+
+    @Bean
+    @Primary
+    @Profile("loadtest")
+    public ChatClient loadTestGroqChatClient(LoadTestAiProperties loadTestAiProperties) {
+        return ChatClient.create(new LoadTestSimulatedChatModel(loadTestAiProperties));
+    }
+
+    @Bean("geminiChatClient")
+    @Profile("loadtest")
+    public ChatClient loadTestGeminiChatClient(LoadTestAiProperties loadTestAiProperties) {
+        return ChatClient.create(new LoadTestSimulatedChatModel(loadTestAiProperties));
+    }
+
+    @Bean
+    @Profile("loadtest")
+    public Object loadTestProdProfileGuard(Environment environment) {
+        assertLoadTestNotCombinedWithProd(environment);
+        return new Object();
+    }
+
+    static void assertLoadTestNotCombinedWithProd(Environment environment) {
+        if (environment != null && environment.acceptsProfiles(Profiles.of("loadtest & prod"))) {
+            throw new IllegalStateException("Profile 'loadtest' must not be active together with 'prod'");
+        }
     }
 
     OpenAiChatModel buildGroqChatModel(OpenAiChatModel openAiChatModel) {
