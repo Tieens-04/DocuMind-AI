@@ -17,12 +17,27 @@ public record ChatStreamDoneEvent(
     boolean cacheHit,
     CacheTier cacheTier,
     ChatTokenUsageDto tokenUsage,
-    long latencyMs
+    long latencyMs,
+    Long ttftMs
 ) {
 
     public ChatStreamDoneEvent {
         cacheTier = cacheTier != null ? cacheTier : CacheTier.NONE;
         tokenUsage = Objects.requireNonNullElse(tokenUsage, ChatTokenUsageDto.of(0, 0));
         latencyMs = Math.max(0L, latencyMs);
+        ttftMs = ttftMs != null ? Math.max(0L, ttftMs) : null;
+    }
+
+    public ChatStreamDoneEvent(
+        UUID sessionId,
+        UUID messageId,
+        boolean abstained,
+        String modelProvider,
+        boolean cacheHit,
+        CacheTier cacheTier,
+        ChatTokenUsageDto tokenUsage,
+        long latencyMs
+    ) {
+        this(sessionId, messageId, abstained, modelProvider, cacheHit, cacheTier, tokenUsage, latencyMs, null);
     }
 }

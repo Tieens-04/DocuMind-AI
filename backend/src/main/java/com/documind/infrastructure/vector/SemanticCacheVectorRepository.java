@@ -9,6 +9,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -46,26 +47,40 @@ public class SemanticCacheVectorRepository {
     private static final int MAX_ASYNC_RETRY_ATTEMPTS = 3;
     private static final long RETRY_BASE_DELAY_MS = 100L;
     private static final ExecutorService HIT_FLUSH_EXECUTOR = Executors.newVirtualThreadPerTaskExecutor();
+    private static final int DEFAULT_HNSW_EF_SEARCH = 40;
+    private static final int MIN_HNSW_EF_SEARCH = 1;
+    private static final int MAX_HNSW_EF_SEARCH = 1000;
     private static final TypeReference<List<CitationPayload>> CITATION_LIST_TYPE = new TypeReference<>() {
     };
 
     private final Supplier<JdbcClient> jdbcClientSupplier;
     private final Supplier<PlatformTransactionManager> transactionManagerSupplier;
     private final ObjectMapper objectMapper;
+    private final int hnswEfSearch;
     private final ConcurrentHashMap<UUID, Integer> pendingHitDeltas = new ConcurrentHashMap<>();
     private final Semaphore flushPermit = new Semaphore(1);
     private volatile boolean shuttingDown;
 
-    @Autowired
     public SemanticCacheVectorRepository(
         ObjectProvider<JdbcClient> jdbcClientProvider,
         ObjectProvider<PlatformTransactionManager> transactionManagerProvider,
         ObjectMapper objectMapper
     ) {
+        this(jdbcClientProvider, transactionManagerProvider, objectMapper, DEFAULT_HNSW_EF_SEARCH);
+    }
+
+    @Autowired
+    public SemanticCacheVectorRepository(
+        ObjectProvider<JdbcClient> jdbcClientProvider,
+        ObjectProvider<PlatformTransactionManager> transactionManagerProvider,
+        ObjectMapper objectMapper,
+        @Value("${documind.rag.retrieval.hnsw-ef-search:40}") int hnswEfSearch
+    ) {
         this(
             () -> Objects.requireNonNull(jdbcClientProvider, "jdbcClientProvider must not be null").getObject(),
             () -> transactionManagerProvider != null ? transactionManagerProvider.getIfAvailable() : null,
-            objectMapper
+            objectMapper,
+            hnswEfSearch
         );
     }
 
@@ -81,18 +96,21 @@ public class SemanticCacheVectorRepository {
         this(
             () -> Objects.requireNonNull(jdbcClient, "jdbcClient must not be null"),
             () -> transactionManager,
-            objectMapper
+            objectMapper,
+            DEFAULT_HNSW_EF_SEARCH
         );
     }
 
     private SemanticCacheVectorRepository(
         Supplier<JdbcClient> jdbcClientSupplier,
         Supplier<PlatformTransactionManager> transactionManagerSupplier,
-        ObjectMapper objectMapper
+        ObjectMapper objectMapper,
+        int hnswEfSearch
     ) {
         this.jdbcClientSupplier = jdbcClientSupplier;
         this.transactionManagerSupplier = transactionManagerSupplier;
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper must not be null");
+        this.hnswEfSearch = Math.clamp(hnswEfSearch, MIN_HNSW_EF_SEARCH, MAX_HNSW_EF_SEARCH);
     }
 
     /**
@@ -213,7 +231,8 @@ public class SemanticCacheVectorRepository {
             }
             match = searchTx.execute(status -> {
                 // Transaction-local setting ensures PgBouncer transaction-pooling compatibility without leaking outside tx
-                jdbcClient().sql("SET LOCAL hnsw.iterative_scan = 'relaxed_order'").update();
+                jdbcClient().sql("SET LOCAL hnsw.iterative_scan = 'relaxed_order'; SET LOCAL hnsw.ef_search = " + hnswEfSearch)
+                    .update();
                 return queryBestMatch(rbacScope, scopeVersion, vectorLiteral, minSimilarity);
             });
         } else {

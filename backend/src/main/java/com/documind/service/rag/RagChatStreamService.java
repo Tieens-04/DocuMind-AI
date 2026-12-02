@@ -53,6 +53,7 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongFunction;
 
@@ -475,6 +476,7 @@ public class RagChatStreamService {
             handleClientDisconnected(ctx, state);
             return;
         }
+        state.firstTokenAtNanos.compareAndSet(-1L, System.nanoTime());
         state.anyTokenEmitted.set(true);
         persistTurnAndEmitTerminal(
             ctx,
@@ -504,6 +506,7 @@ public class RagChatStreamService {
             handleClientDisconnected(ctx, state);
             return;
         }
+        state.firstTokenAtNanos.compareAndSet(-1L, System.nanoTime());
         persistTurnAndEmitTerminal(
             ctx,
             state,
@@ -797,6 +800,7 @@ public class RagChatStreamService {
             if (!sendEvent(ctx, state, EVENT_TOKEN, new ChatStreamTokenEvent(firstVisibleDelta))) {
                 return false;
             }
+            state.firstTokenAtNanos.compareAndSet(-1L, System.nanoTime());
             state.anyTokenEmitted.set(true);
             return true;
         }
@@ -940,6 +944,8 @@ public class RagChatStreamService {
             }
         }
 
+        Long ttftMs = computeTtftMs(state.firstTokenAtNanos.get(), ctx.startedAtNanos());
+
         sendTerminalDoneAndComplete(
             ctx.emitter(),
             new ChatStreamDoneEvent(
@@ -950,9 +956,16 @@ public class RagChatStreamService {
                 effectiveCacheTier != CacheTier.NONE,
                 effectiveCacheTier,
                 ChatTokenUsageDto.of(totalPromptTokens, totalCompletionTokens),
-                latencyMs
+                latencyMs,
+                ttftMs
             )
         );
+    }
+
+    static Long computeTtftMs(long firstTokenNanos, long startedAtNanos) {
+        return firstTokenNanos != -1L
+            ? Math.max(0L, TimeUnit.NANOSECONDS.toMillis(firstTokenNanos - startedAtNanos))
+            : null;
     }
 
     private QueryContextualizerService.TokenCounts resolveAnswerTokensWithFallback(
@@ -1221,6 +1234,7 @@ public class RagChatStreamService {
         final AtomicBoolean timedOut = new AtomicBoolean(false);
         final AtomicBoolean terminalHandled = new AtomicBoolean(false);
         final AtomicBoolean anyTokenEmitted = new AtomicBoolean(false);
+        final AtomicLong firstTokenAtNanos = new AtomicLong(-1L);
         final AtomicInteger rewritePromptTokens = new AtomicInteger(0);
         final AtomicInteger rewriteCompletionTokens = new AtomicInteger(0);
         final AtomicInteger priorAttemptPromptTokens = new AtomicInteger(0);
@@ -1245,6 +1259,7 @@ public class RagChatStreamService {
         }
 
         void resetAnswerAttempt() {
+            firstTokenAtNanos.set(-1L);
             priorAttemptPromptTokens.addAndGet(latestAnswerPromptTokens.getAndSet(0));
             priorAttemptCompletionTokens.addAndGet(latestAnswerCompletionTokens.getAndSet(0));
             leadingWhitespaceBuffer.setLength(0);
