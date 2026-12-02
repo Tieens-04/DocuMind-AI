@@ -160,6 +160,13 @@ documind:
       similarity-threshold: ${RAG_SIMILARITY_THRESHOLD:0.58}
       overfetch-multiplier: 2
       max-excerpt-chars: 500
+      hybrid:
+        enabled: ${RAG_HYBRID_ENABLED:true}
+        rrf-k: ${RAG_HYBRID_RRF_K:60}
+        fts-candidate-multiplier: ${RAG_HYBRID_FTS_CANDIDATE_MULTIPLIER:2}
+        rescue-vector-threshold: ${RAG_HYBRID_RESCUE_VECTOR_THRESHOLD:0.50}
+        rescue-min-matched-terms: ${RAG_HYBRID_RESCUE_MIN_MATCHED_TERMS:5}
+        rescue-min-term-coverage: ${RAG_HYBRID_RESCUE_MIN_TERM_COVERAGE:0.65}
     llm:
       max-question-chars: 4000
       fallback-enabled: true

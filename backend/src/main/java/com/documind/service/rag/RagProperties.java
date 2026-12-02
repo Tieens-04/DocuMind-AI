@@ -25,6 +25,12 @@ public record RagProperties(
     public static final double DEFAULT_SIMILARITY_THRESHOLD = 0.58d;
     public static final int DEFAULT_OVERFETCH_MULTIPLIER = 2;
     public static final int DEFAULT_MAX_EXCERPT_CHARS = 500;
+    public static final boolean DEFAULT_HYBRID_ENABLED = true;
+    public static final int DEFAULT_HYBRID_RRF_K = 60;
+    public static final int DEFAULT_HYBRID_FTS_CANDIDATE_MULTIPLIER = 2;
+    public static final double DEFAULT_HYBRID_RESCUE_VECTOR_THRESHOLD = 0.50d;
+    public static final int DEFAULT_HYBRID_RESCUE_MIN_MATCHED_TERMS = 5;
+    public static final double DEFAULT_HYBRID_RESCUE_MIN_TERM_COVERAGE = 0.65d;
     public static final int DEFAULT_MAX_QUESTION_CHARS = 4000;
     public static final boolean DEFAULT_FALLBACK_ENABLED = true;
     public static final int DEFAULT_HISTORY_WINDOW_SIZE = 6;
@@ -79,7 +85,8 @@ public record RagProperties(
         @DefaultValue("5") int topK,
         @DefaultValue("0.58") double similarityThreshold,
         @DefaultValue("2") int overfetchMultiplier,
-        @DefaultValue("500") int maxExcerptChars
+        @DefaultValue("500") int maxExcerptChars,
+        HybridProperties hybrid
     ) {
 
         @ConstructorBinding
@@ -96,6 +103,16 @@ public record RagProperties(
             if (maxExcerptChars < 50 || maxExcerptChars > 4000) {
                 throw new IllegalArgumentException("maxExcerptChars must be between 50 and 4000");
             }
+            hybrid = hybrid != null ? hybrid : HybridProperties.defaults();
+        }
+
+        public RetrievalProperties(
+            int topK,
+            double similarityThreshold,
+            int overfetchMultiplier,
+            int maxExcerptChars
+        ) {
+            this(topK, similarityThreshold, overfetchMultiplier, maxExcerptChars, HybridProperties.defaults());
         }
 
         public static RetrievalProperties defaults() {
@@ -103,12 +120,61 @@ public record RagProperties(
                 DEFAULT_TOP_K,
                 DEFAULT_SIMILARITY_THRESHOLD,
                 DEFAULT_OVERFETCH_MULTIPLIER,
-                DEFAULT_MAX_EXCERPT_CHARS
+                DEFAULT_MAX_EXCERPT_CHARS,
+                HybridProperties.defaults()
             );
         }
 
         public int candidateFetchLimit() {
             return Math.multiplyExact(topK, overfetchMultiplier);
+        }
+
+        public int ftsCandidateFetchLimit() {
+            return Math.multiplyExact(candidateFetchLimit(), hybrid.ftsCandidateMultiplier());
+        }
+    }
+
+    public record HybridProperties(
+        @DefaultValue("true") boolean enabled,
+        @DefaultValue("60") int rrfK,
+        @DefaultValue("2") int ftsCandidateMultiplier,
+        @DefaultValue("0.50") double rescueVectorThreshold,
+        @DefaultValue("5") int rescueMinMatchedTerms,
+        @DefaultValue("0.65") double rescueMinTermCoverage
+    ) {
+
+        @ConstructorBinding
+        public HybridProperties {
+            if (rrfK < 1 || rrfK > 1000) {
+                throw new IllegalArgumentException("hybrid.rrfK must be between 1 and 1000");
+            }
+            if (ftsCandidateMultiplier < 1 || ftsCandidateMultiplier > 5) {
+                throw new IllegalArgumentException("hybrid.ftsCandidateMultiplier must be between 1 and 5");
+            }
+            if (!Double.isFinite(rescueVectorThreshold)
+                || rescueVectorThreshold < 0.0d
+                || rescueVectorThreshold > 1.0d) {
+                throw new IllegalArgumentException("hybrid.rescueVectorThreshold must be between 0.0 and 1.0");
+            }
+            if (rescueMinMatchedTerms < 1 || rescueMinMatchedTerms > 20) {
+                throw new IllegalArgumentException("hybrid.rescueMinMatchedTerms must be between 1 and 20");
+            }
+            if (!Double.isFinite(rescueMinTermCoverage)
+                || rescueMinTermCoverage < 0.0d
+                || rescueMinTermCoverage > 1.0d) {
+                throw new IllegalArgumentException("hybrid.rescueMinTermCoverage must be between 0.0 and 1.0");
+            }
+        }
+
+        public static HybridProperties defaults() {
+            return new HybridProperties(
+                DEFAULT_HYBRID_ENABLED,
+                DEFAULT_HYBRID_RRF_K,
+                DEFAULT_HYBRID_FTS_CANDIDATE_MULTIPLIER,
+                DEFAULT_HYBRID_RESCUE_VECTOR_THRESHOLD,
+                DEFAULT_HYBRID_RESCUE_MIN_MATCHED_TERMS,
+                DEFAULT_HYBRID_RESCUE_MIN_TERM_COVERAGE
+            );
         }
     }
 

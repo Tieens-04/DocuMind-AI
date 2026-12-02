@@ -12,6 +12,8 @@ import com.documind.exception.DocumentAccessDeniedException;
 import com.documind.exception.InvalidChatRequestException;
 import com.documind.infrastructure.security.CustomUserDetails;
 import com.documind.infrastructure.security.DocumentPreviewTokenService;
+import com.documind.infrastructure.vector.DocumentChunkFtsRepository;
+import com.documind.infrastructure.vector.DocumentChunkFtsRepository.FtsChunkHit;
 import com.documind.repository.DocumentRepository;
 import com.documind.service.document.CallerContext;
 import com.documind.service.ingestion.ChunkMetadataKeys;
@@ -666,6 +668,275 @@ class VectorRetrievalServiceTest {
         assertThat(hits.getFirst().citation().sectionHeading()).isNull();
         assertThat(hits.getFirst().citation().similarityScore()).isEqualTo(0.75d);
         assertThat(hits.getFirst().citation().excerpt()).endsWith("...");
+    }
+
+    @Test
+    void hybridPropertiesDefaultsAndBoundsValidation() {
+        RagProperties defaults = RagProperties.defaults();
+        assertThat(defaults.retrieval().hybrid().enabled()).isTrue();
+        assertThat(defaults.retrieval().hybrid().rrfK()).isEqualTo(60);
+        assertThat(defaults.retrieval().hybrid().ftsCandidateMultiplier()).isEqualTo(2);
+        assertThat(defaults.retrieval().hybrid().rescueVectorThreshold()).isEqualTo(0.50d);
+        assertThat(defaults.retrieval().hybrid().rescueMinMatchedTerms()).isEqualTo(5);
+        assertThat(defaults.retrieval().hybrid().rescueMinTermCoverage()).isEqualTo(0.65d);
+        assertThat(defaults.retrieval().ftsCandidateFetchLimit()).isEqualTo(20);
+
+        assertThatThrownBy(() -> new RagProperties.HybridProperties(true, 0, 2, 0.50d, 3, 0.40d))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RagProperties.HybridProperties(true, 1001, 2, 0.50d, 3, 0.40d))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RagProperties.HybridProperties(true, 60, 0, 0.50d, 3, 0.40d))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RagProperties.HybridProperties(true, 60, 6, 0.50d, 3, 0.40d))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RagProperties.HybridProperties(true, 60, 2, -0.01d, 3, 0.40d))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RagProperties.HybridProperties(true, 60, 2, Double.NaN, 3, 0.40d))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RagProperties.HybridProperties(true, 60, 2, 0.50d, 0, 0.40d))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RagProperties.HybridProperties(true, 60, 2, 0.50d, 21, 0.40d))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RagProperties.HybridProperties(true, 60, 2, 0.50d, 3, 1.01d))
+            .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void hybridTripleGateAdmitsExactCodeFtsRescueAndComputesRrfOrder() {
+        DocumentChunkFtsRepository ftsRepo = mock(DocumentChunkFtsRepository.class);
+        VectorRetrievalService hybridService = new VectorRetrievalService(
+            providerOf(vectorStore),
+            providerOf(documentRepository),
+            previewTokenService,
+            rbacVectorFilterFactory,
+            properties,
+            providerOf(ftsRepo)
+        );
+        CallerContext itEmployee = new CallerContext(USER_ID, IT_DEPT_ID, Role.STANDARD_EMPLOYEE, "127.0.0.1");
+        setJwtPrincipal(USER_ID, IT_DEPT_ID, Role.STANDARD_EMPLOYEE);
+
+        UUID docExactId = UUID.randomUUID();
+        UUID docBothId = UUID.randomUUID();
+        UUID docRescueFailId = UUID.randomUUID();
+
+        // Vector hits: docBoth (0.53 -> needs Gate 3 rescue), docRescueFail (0.54 -> <3 matched terms so rejected)
+        Document bothVec = chunk(
+            docBothId, IT_DEPT_ID, AccessLevel.DEPARTMENT, "sop-it.pdf", 1, 0, 2, "SOP-IT-2026", 0.53d,
+            "Quy trình SOP-IT-2026 xử lý sự cố máy chủ nội bộ khẩn cấp."
+        );
+        Document rescueFailVec = chunk(
+            docRescueFailId, IT_DEPT_ID, AccessLevel.DEPARTMENT, "other.pdf", 1, 0, 1, null, 0.54d,
+            "Chỉ khớp một phần rất nhỏ."
+        );
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(rescueFailVec, bothVec));
+
+        // FTS hits: docBoth ranked #1 (structuredCode + 4 terms), docExact ranked #2 (pure FTS structuredCode, absent from vector!)
+        FtsChunkHit bothFts = new FtsChunkHit(
+            bothVec.getId(), docBothId, IT_DEPT_ID, AccessLevel.DEPARTMENT, 1, 0, 2, "SOP-IT-2026",
+            bothVec.getText(), 0.90d, true, false, 4
+        );
+        FtsChunkHit exactOnlyFts = new FtsChunkHit(
+            UUID.randomUUID().toString(), docExactId, IT_DEPT_ID, AccessLevel.PUBLIC, 1, 1, 4, null,
+            "Phụ lục SOP-IT-2026 quy định thời hạn xử lý sự cố 4 giờ.", 0.50d, true, false, 2
+        );
+        FtsChunkHit rescueFailFts = new FtsChunkHit(
+            rescueFailVec.getId(), docRescueFailId, IT_DEPT_ID, AccessLevel.DEPARTMENT, 1, 0, 1, null,
+            rescueFailVec.getText(), 0.20d, false, false, 2
+        );
+        when(ftsRepo.search(any(), any(), any(), any(), any(), org.mockito.ArgumentMatchers.eq(20)))
+            .thenReturn(List.of(bothFts, exactOnlyFts, rescueFailFts));
+
+        when(documentRepository.findAllById(anyIterable())).thenReturn(List.of(
+            docEntity(docBothId, IT_DEPT_ID, AccessLevel.DEPARTMENT, DocumentStatus.COMPLETED, 1, "sop-it.pdf", "departments/it/1/v1/sop-it.pdf"),
+            docEntity(docExactId, IT_DEPT_ID, AccessLevel.PUBLIC, DocumentStatus.COMPLETED, 1, "appendix.pdf", "departments/it/2/v1/appendix.pdf")
+        ));
+
+        List<RetrievedChunk> hits = hybridService.retrieve("Quy trình SOP-IT-2026 xử lý sự cố máy chủ nội bộ?", itEmployee);
+
+        ArgumentCaptor<SearchRequest> vecCaptor = ArgumentCaptor.forClass(SearchRequest.class);
+        verify(vectorStore).similaritySearch(vecCaptor.capture());
+        assertThat(vecCaptor.getValue().getSimilarityThreshold()).isEqualTo(0.50d);
+
+        assertThat(hits).hasSize(2);
+        // docBoth appears in both branches (1/62 + 1/61) so ranks #1 ahead of exactOnly (1/62)
+        assertThat(hits.get(0).documentId()).isEqualTo(docBothId);
+        assertThat(hits.get(0).citation().similarityScore()).isEqualTo(0.53d);
+        assertThat(hits.get(1).documentId()).isEqualTo(docExactId);
+        assertThat(hits.get(1).citation().similarityScore()).isBetween(0.80d, 0.99d);
+        assertThat(hits.get(1).citation().similarityScore()).isEqualTo(0.895d);
+    }
+
+    @Test
+    void hybridGate3RescuesSubThresholdKeywordHitOnlyWhenCoverageAndTermCountPass() {
+        DocumentChunkFtsRepository ftsRepo = mock(DocumentChunkFtsRepository.class);
+        VectorRetrievalService hybridService = new VectorRetrievalService(
+            providerOf(vectorStore),
+            providerOf(documentRepository),
+            previewTokenService,
+            rbacVectorFilterFactory,
+            properties,
+            providerOf(ftsRepo)
+        );
+        CallerContext hrEmployee = new CallerContext(USER_ID, HR_DEPT_ID, Role.STANDARD_EMPLOYEE, "127.0.0.1");
+        setJwtPrincipal(USER_ID, HR_DEPT_ID, Role.STANDARD_EMPLOYEE);
+
+        UUID rescuedId = UUID.randomUUID();
+        UUID lowCoverageId = UUID.randomUUID();
+        Document rescuedVec = chunk(
+            rescuedId, HR_DEPT_ID, AccessLevel.DEPARTMENT, "canary.pdf", 1, 0, 1, null, 0.5259d,
+            "Triển khai canary 10% lưu lượng quan sát 15 phút."
+        );
+        Document lowCoverageVec = chunk(
+            lowCoverageId, HR_DEPT_ID, AccessLevel.DEPARTMENT, "noise.pdf", 1, 0, 1, null, 0.55d,
+            "Triển khai hệ thống."
+        );
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(lowCoverageVec, rescuedVec));
+
+        // Question has 9 content terms -> threshold >=5 terms and >=65% coverage (6/9 = 0.667 >= 0.65 vs 4/9 = 0.444 < 0.65)
+        FtsChunkHit rescuedFts = new FtsChunkHit(
+            rescuedVec.getId(), rescuedId, HR_DEPT_ID, AccessLevel.DEPARTMENT, 1, 0, 1, null,
+            rescuedVec.getText(), 0.75d, false, false, 6
+        );
+        FtsChunkHit lowCoverageFts = new FtsChunkHit(
+            lowCoverageVec.getId(), lowCoverageId, HR_DEPT_ID, AccessLevel.DEPARTMENT, 1, 0, 1, null,
+            lowCoverageVec.getText(), 0.25d, false, false, 4
+        );
+        when(ftsRepo.search(any(), any(), any(), any(), any(), org.mockito.ArgumentMatchers.eq(20)))
+            .thenReturn(List.of(rescuedFts, lowCoverageFts));
+        when(documentRepository.findAllById(anyIterable())).thenReturn(List.of(
+            docEntity(rescuedId, HR_DEPT_ID, AccessLevel.DEPARTMENT, DocumentStatus.COMPLETED, 1, "canary.pdf", "departments/hr/c/v1/canary.pdf")
+        ));
+
+        List<RetrievedChunk> hits = hybridService.retrieve("triển khai canary lưu lượng quan sát 15 phút", hrEmployee);
+        assertThat(hits).hasSize(1);
+        assertThat(hits.getFirst().documentId()).isEqualTo(rescuedId);
+    }
+
+    @Test
+    void hybridDisabledSkipsFtsRepositoryAndDropsUnauthorizedOrDriftedFtsHits(CapturedOutput output) {
+        DocumentChunkFtsRepository ftsRepo = mock(DocumentChunkFtsRepository.class);
+        RagProperties disabledProps = new RagProperties(
+            new RagProperties.RetrievalProperties(5, 0.58d, 2, 500, new RagProperties.HybridProperties(false, 60, 2, 0.50d, 3, 0.40d)),
+            RagProperties.LlmProperties.defaults()
+        );
+        VectorRetrievalService disabledHybridService = new VectorRetrievalService(
+            providerOf(vectorStore),
+            providerOf(documentRepository),
+            previewTokenService,
+            rbacVectorFilterFactory,
+            disabledProps,
+            providerOf(ftsRepo)
+        );
+        CallerContext salesEmployee = new CallerContext(USER_ID, SALES_DEPT_ID, Role.STANDARD_EMPLOYEE, "127.0.0.1");
+        setJwtPrincipal(USER_ID, SALES_DEPT_ID, Role.STANDARD_EMPLOYEE);
+
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of());
+        assertThat(disabledHybridService.retrieve("SOP-IT-2026 là gì?", salesEmployee)).isEmpty();
+        verifyNoInteractions(ftsRepo);
+
+        // Now test enabled hybrid dropping unauthorized/invalid/drifted FTS hits fail-closed
+        VectorRetrievalService enabledHybridService = new VectorRetrievalService(
+            providerOf(vectorStore),
+            providerOf(documentRepository),
+            previewTokenService,
+            rbacVectorFilterFactory,
+            properties,
+            providerOf(ftsRepo)
+        );
+        UUID driftedDocId = UUID.randomUUID();
+        FtsChunkHit invalidMeta = new FtsChunkHit("c-1", UUID.randomUUID(), null, AccessLevel.PUBLIC, 1, 0, 1, null, "secret", 0.9d, true, false, 1);
+        FtsChunkHit leakedConfidential = new FtsChunkHit("c-2", UUID.randomUUID(), SALES_DEPT_ID, AccessLevel.CONFIDENTIAL, 1, 0, 1, null, "Bí mật FTS", 0.9d, true, false, 1);
+        FtsChunkHit driftedFts = new FtsChunkHit("c-3", driftedDocId, SALES_DEPT_ID, AccessLevel.PUBLIC, 1, 0, 1, null, "Nội dung drift FTS", 0.9d, true, false, 1);
+
+        when(ftsRepo.search(any(), any(), any(), any(), any(), org.mockito.ArgumentMatchers.eq(20)))
+            .thenReturn(List.of(invalidMeta, leakedConfidential, driftedFts));
+        when(documentRepository.findAllById(anyIterable())).thenReturn(List.of(
+            docEntity(driftedDocId, SALES_DEPT_ID, AccessLevel.CONFIDENTIAL, DocumentStatus.COMPLETED, 1, "drift.pdf", "departments/sales/d/v1/drift.pdf")
+        ));
+
+        assertThat(enabledHybridService.retrieve("SOP-IT-2026?", salesEmployee)).isEmpty();
+        assertThat(output.getOut())
+            .contains("SECURITY_ALERT action=VECTOR_CHUNK_INVALID_RBAC_METADATA")
+            .contains("SECURITY_ALERT action=VECTOR_RBAC_POST_FILTER_DROP reason=CHUNK_METADATA_UNAUTHORIZED")
+            .contains("SECURITY_ALERT action=VECTOR_RBAC_POST_FILTER_DROP reason=PARENT_UNAUTHORIZED")
+            .doesNotContain("Bí mật FTS")
+            .doesNotContain("Nội dung drift FTS");
+    }
+
+    @Test
+    void hybridGate2RequiresVectorFloorForScopedCodesWhileAdmittingStructuredCodesAndHandlesFtsFailure(CapturedOutput output) {
+        DocumentChunkFtsRepository ftsRepo = mock(DocumentChunkFtsRepository.class);
+        VectorRetrievalService hybridService = new VectorRetrievalService(
+            providerOf(vectorStore),
+            providerOf(documentRepository),
+            previewTokenService,
+            rbacVectorFilterFactory,
+            properties,
+            providerOf(ftsRepo)
+        );
+        CallerContext itEmployee = new CallerContext(USER_ID, IT_DEPT_ID, Role.STANDARD_EMPLOYEE, "127.0.0.1");
+        setJwtPrincipal(USER_ID, IT_DEPT_ID, Role.STANDARD_EMPLOYEE);
+
+        UUID docAdmittedClauseId = UUID.randomUUID();
+        UUID docFtsOnlyClauseId = UUID.randomUUID();
+        Document admittedClauseVec = chunk(
+            docAdmittedClauseId, IT_DEPT_ID, AccessLevel.DEPARTMENT, "backup.md", 1, 0, null, null, 0.52d,
+            "Điều 4.2: Máy chủ sao lưu lúc 02:00 sáng."
+        );
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(admittedClauseVec));
+
+        FtsChunkHit admittedClauseFts = new FtsChunkHit(
+            admittedClauseVec.getId(), docAdmittedClauseId, IT_DEPT_ID, AccessLevel.DEPARTMENT, 1, 0, null, null,
+            admittedClauseVec.getText(), 0.70d, false, true, 2
+        );
+        FtsChunkHit ftsOnlyClause = new FtsChunkHit(
+            UUID.randomUUID().toString(), docFtsOnlyClauseId, IT_DEPT_ID, AccessLevel.DEPARTMENT, 1, 0, null, null,
+            "Điều 4.2 của tài liệu khác không liên quan ngữ nghĩa.", 0.85d, false, true, 1
+        );
+        when(ftsRepo.search(any(), any(), any(), any(), any(), org.mockito.ArgumentMatchers.eq(20)))
+            .thenReturn(List.of(ftsOnlyClause, admittedClauseFts));
+        when(documentRepository.findAllById(anyIterable())).thenReturn(List.of(
+            docEntity(docAdmittedClauseId, IT_DEPT_ID, AccessLevel.DEPARTMENT, DocumentStatus.COMPLETED, 1, "backup.md", "departments/it/b/v1/backup.md")
+        ));
+
+        List<RetrievedChunk> clauseResults = hybridService.retrieve("Điều 4.2 quy định sao lưu máy chủ lúc nào?", itEmployee);
+        assertThat(clauseResults).hasSize(1);
+        assertThat(clauseResults.getFirst().documentId()).isEqualTo(docAdmittedClauseId);
+
+        // Term-only query with empty vector hits must skip FTS completely (R1-02)
+        org.mockito.Mockito.reset(ftsRepo);
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of());
+        assertThat(hybridService.retrieve("chính sách nghỉ phép năm", itEmployee)).isEmpty();
+        verifyNoInteractions(ftsRepo);
+
+        // Term-only query passes vectorCandidateIds to FTS; QueryTimeoutException degrades gracefully to vector-only (R1-02, R1-03)
+        UUID vecDocId = UUID.randomUUID();
+        Document strongVec = chunk(
+            vecDocId, IT_DEPT_ID, AccessLevel.DEPARTMENT, "policy.pdf", 1, 0, 1, null, 0.82d,
+            "Chính sách nghỉ phép năm."
+        );
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(strongVec));
+        when(ftsRepo.search(any(), any(), any(), any(), any(), org.mockito.ArgumentMatchers.eq(20)))
+            .thenThrow(new org.springframework.dao.QueryTimeoutException("statement timeout"));
+        when(documentRepository.findAllById(anyIterable())).thenReturn(List.of(
+            docEntity(vecDocId, IT_DEPT_ID, AccessLevel.DEPARTMENT, DocumentStatus.COMPLETED, 1, "policy.pdf", "departments/it/p/v1/policy.pdf")
+        ));
+
+        String secretQuestion = "chính sách nghỉ phép năm SECRET_QUESTION_MARKER";
+        List<RetrievedChunk> fallbackResults = hybridService.retrieve(secretQuestion, itEmployee);
+        assertThat(fallbackResults).hasSize(1);
+        assertThat(fallbackResults.getFirst().documentId()).isEqualTo(vecDocId);
+        verify(ftsRepo).search(
+            any(),
+            org.mockito.ArgumentMatchers.eq(List.of()),
+            org.mockito.ArgumentMatchers.eq(List.of()),
+            any(),
+            org.mockito.ArgumentMatchers.eq(List.of(UUID.fromString(strongVec.getId()))),
+            org.mockito.ArgumentMatchers.eq(20)
+        );
+        assertThat(output.getOut())
+            .contains("Hybrid FTS search failed; falling back to vector-only candidates")
+            .doesNotContain("SECRET_QUESTION_MARKER");
     }
 
     private static void setJwtPrincipal(UUID userId, UUID departmentId, Role role) {

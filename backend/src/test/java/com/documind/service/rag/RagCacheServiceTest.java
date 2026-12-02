@@ -852,4 +852,40 @@ class RagCacheServiceTest {
             "PUBLIC"
         )).isInstanceOf(IllegalArgumentException.class);
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void bypassesL2SemanticCacheForStructuredAndClauseCodesWhileKeepingL1ExactCache() {
+        RbacVectorScope scope = employeeScope(HR_DEPT_ID);
+        when(departmentRepository.findCacheVersionById(HR_DEPT_ID)).thenReturn(Optional.of(1L));
+
+        for (String codedQuestion : List.of("SOP-IT-2026 quy định gì?", "Điều 4.2 quy định sao lưu thế nào?")) {
+            RagCacheService.CacheLookupResult lookup = service.lookupL2(scope, codedQuestion, 1L, 100L);
+            assertThat(lookup.isHit()).isFalse();
+
+            CitationDto citation = new CitationDto(DOC_ID, 1, "sop.md", null, null, 0.90d, "Excerpt", null);
+            service.publishIfCurrent(
+                scope,
+                1L,
+                codedQuestion,
+                null,
+                List.of(),
+                new float[] {0.1f, 0.2f},
+                "Trả lời chính xác theo tài liệu.",
+                List.of(citation),
+                false,
+                "ollama"
+            );
+        }
+
+        verifyNoInteractions(semanticCacheRepository, embeddingModel);
+        verify(redisTemplate, times(2)).execute(
+            any(RedisScript.class),
+            argThat((List<String> keys) -> keys != null && !keys.isEmpty() && RagCacheService.L1_INDEX_KEY.equals(keys.getFirst())),
+            anyString(),
+            anyString(),
+            anyString(),
+            anyString()
+        );
+    }
 }

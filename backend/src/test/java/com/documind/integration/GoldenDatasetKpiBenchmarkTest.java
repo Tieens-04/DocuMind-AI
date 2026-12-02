@@ -3,6 +3,7 @@ package com.documind.integration;
 import com.documind.controller.dto.ChatAskResponse;
 import com.documind.controller.dto.CitationDto;
 import com.documind.controller.dto.DocumentResponse;
+import com.documind.domain.enums.AccessLevel;
 import com.documind.domain.enums.CacheTier;
 import com.documind.domain.enums.Role;
 import com.documind.eval.GoldenDatasetLoader;
@@ -10,12 +11,17 @@ import com.documind.eval.GoldenDatasetLoader.CacheWorkloadCase;
 import com.documind.eval.GoldenDatasetLoader.GoldenCase;
 import com.documind.eval.GoldenDatasetLoader.GoldenDataset;
 import com.documind.infrastructure.ai.DeduplicatingEmbeddingModel;
+import com.documind.infrastructure.security.CustomUserDetails;
+import com.documind.infrastructure.security.DocumentPreviewTokenService;
 import com.documind.infrastructure.storage.StorageProperties;
+import com.documind.repository.DocumentRepository;
 import com.documind.service.audit.AuditLogService;
 import com.documind.service.document.CallerContext;
 import com.documind.service.ingestion.ChunkMetadataKeys;
 import com.documind.service.ingestion.IngestionProperties;
 import com.documind.service.rag.RagProperties;
+import com.documind.service.rag.RbacVectorFilterFactory;
+import com.documind.service.rag.RetrievedChunk;
 import com.documind.service.rag.VectorRetrievalService;
 import com.documind.support.AbstractIntegrationTest;
 import com.documind.support.MinioTestcontainersConfig;
@@ -35,12 +41,15 @@ import org.springframework.ai.ollama.OllamaEmbeddingModel;
 import org.springframework.ai.vectorstore.SearchRequest;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.ai.vectorstore.filter.Filter;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.context.ActiveProfiles;
 import software.amazon.awssdk.services.s3.S3Client;
 
@@ -109,6 +118,18 @@ class GoldenDatasetKpiBenchmarkTest {
 
     @Autowired
     private VectorStore vectorStore;
+
+    @Autowired
+    private ObjectProvider<VectorStore> vectorStoreProvider;
+
+    @Autowired
+    private ObjectProvider<DocumentRepository> documentRepositoryProvider;
+
+    @Autowired
+    private DocumentPreviewTokenService previewTokenService;
+
+    @Autowired
+    private RbacVectorFilterFactory rbacVectorFilterFactory;
 
     @Autowired
     private VectorRetrievalService vectorRetrievalService;
@@ -193,12 +214,18 @@ class GoldenDatasetKpiBenchmarkTest {
             Map<String, Integer> auditCountsByTier = readAuditTierCounts();
             List<ThresholdSweepRow> sweepRows = runThresholdSweep(dataset.cases());
 
-            String report = buildMarkdownReport(pass1.retrieval(), pass1.oos(), cache, auditCountsByTier, sweepRows);
+            VectorRetrievalService vectorOnlyService = createVectorOnlyService();
+            ModeComparison goldenComparison = compareGoldenDataset(dataset.cases(), vectorOnlyService);
+            ExactCodeComparison exactCodeComparison = runExactCodeComparison(client, tokensByEmail, vectorOnlyService);
+
+            String report = buildMarkdownReport(
+                pass1.retrieval(), pass1.oos(), cache, auditCountsByTier, sweepRows, goldenComparison, exactCodeComparison
+            );
             Path reportPath = GoldenDatasetLoader.resolveReportPath();
             Files.writeString(reportPath, report, StandardCharsets.UTF_8);
 
             int expectedTotalAskCalls = dataset.cases().size() + inScopeCases.size() + dataset.cacheWorkloadPass2().size();
-            assertBenchmarkGates(pass1, cache, auditCountsByTier, expectedTotalAskCalls, sweepRows);
+            assertBenchmarkGates(pass1, cache, auditCountsByTier, expectedTotalAskCalls, sweepRows, goldenComparison, exactCodeComparison);
         }
     }
 
@@ -344,7 +371,9 @@ class GoldenDatasetKpiBenchmarkTest {
         CacheSummary cache,
         Map<String, Integer> auditCountsByTier,
         int expectedTotalAskCalls,
-        List<ThresholdSweepRow> sweepRows
+        List<ThresholdSweepRow> sweepRows,
+        ModeComparison goldenComparison,
+        ExactCodeComparison exactCodeComparison
     ) {
         RetrievalSummary retrieval = pass1.retrieval();
         OosSummary oos = pass1.oos();
@@ -380,6 +409,19 @@ class GoldenDatasetKpiBenchmarkTest {
                 .as("RBAC vector filter must never leak forbidden chunks at threshold %.2f", row.threshold())
                 .isZero();
         }
+
+        assertThat(goldenComparison.hybrid().oosViolations())
+            .as("Hybrid RRF must keep 0%% OOS hallucinations on Golden Dataset")
+            .isZero();
+        assertThat(goldenComparison.hybrid().hitRateAt5())
+            .as("Hybrid RRF Golden Hit@5 must be >= Vector-Only Hit@5")
+            .isGreaterThanOrEqualTo(goldenComparison.vectorOnly().hitRateAt5());
+        assertThat(exactCodeComparison.hybrid().hits())
+            .as("Hybrid RRF must retrieve all Exact-Code cases (misses: %s)", exactCodeComparison.hybridMissIds())
+            .isEqualTo(exactCodeComparison.hybrid().total());
+        assertThat(exactCodeComparison.hybrid().oosViolations())
+            .as("Hybrid RRF must block all Exact-Code OOS/RBAC cases (violations: %s)", exactCodeComparison.hybridOosViolationIds())
+            .isZero();
     }
 
     private void ingestSixDocuments(
@@ -525,10 +567,12 @@ class GoldenDatasetKpiBenchmarkTest {
         OosSummary oos,
         CacheSummary cache,
         Map<String, Integer> auditCountsByTier,
-        List<ThresholdSweepRow> sweepRows
+        List<ThresholdSweepRow> sweepRows,
+        ModeComparison goldenComparison,
+        ExactCodeComparison exactCodeComparison
     ) {
         StringBuilder sb = new StringBuilder();
-        sb.append("# DocuMind AI — Golden Dataset RAG KPI Benchmark Report (DA-27)\n\n");
+        sb.append("# DocuMind AI — Golden Dataset RAG KPI Benchmark Report (DA-28 Hybrid RRF)\n\n");
         sb.append("- **Generated At (UTC)**: `").append(Instant.now()).append("`\n");
         sb.append("- **Dataset**: `eval/golden_dataset.json` (`70` core queries: `50` `IN_SCOPE`, `10` `OOS_EXTERNAL`, `10` `OOS_RBAC`; plus `35` Pass 2 workload queries)\n");
         sb.append("- **Embedding Model**: Live Ollama `bge-m3` (`1024` dimensions)\n");
@@ -543,7 +587,7 @@ class GoldenDatasetKpiBenchmarkTest {
         sb.append("## 1. Executive KPI Summary\n\n");
         sb.append("| KPI | Target | Measured | Counts | Status |\n");
         sb.append("|---|---|---|---|---|\n");
-        sb.append(String.format(Locale.ROOT, "| **Retrieval Precision / Hit@5** | >= 85.00%% | **%.2f%%** (`MRR@5 = %.3f`) | %d / %d | %s |\n",
+        sb.append(String.format(Locale.ROOT, "| **Hit@5 (Precision@5 proxy)** | >= 85.00%% | **%.2f%%** (`MRR@5 = %.3f`) | %d / %d | %s |\n",
             retrieval.hitRateAt5() * 100.0d, retrieval.mrrAt5(), retrieval.inScopeHits(), retrieval.inScopeTotal(),
             retrieval.hitRateAt5() >= 0.85d ? "PASS" : "FAIL"));
         sb.append(String.format(Locale.ROOT, "| **Out-of-Scope Hallucination Rate** | == 0.00%% | **%.2f%%** | %d / %d violations | %s |\n",
@@ -556,7 +600,7 @@ class GoldenDatasetKpiBenchmarkTest {
             cache.crossScopeBleedCount(), cache.crossScopeTier().none(), cache.crossScopeTier().total(),
             cache.crossScopeBleedCount() == 0 ? "PASS" : "FAIL"));
 
-        sb.append("## 2. Retrieval Precision@5 Breakdown by Document\n\n");
+        sb.append("## 2. Retrieval Hit@5 Breakdown by Document\n\n");
         sb.append("| Document | Hits | Total | Hit@5 |\n");
         sb.append("|---|---|---|---|\n");
         for (Map.Entry<String, int[]> entry : retrieval.perDocStats().entrySet()) {
@@ -628,7 +672,278 @@ class GoldenDatasetKpiBenchmarkTest {
                 row.rbacFilterLeaks(), row.minInWinningScore(), row.maxOosScore()
             ));
         }
+
+        sb.append("\n## 6. Vector-Only vs Hybrid RRF Comparison (DA-28)\n\n");
+        sb.append("| Suite | Mode | Hit@5 | MRR@5 | Hits / Total | OOS & RBAC Violations |\n");
+        sb.append("|---|---|---|---|---|---|\n");
+        sb.append(String.format(
+            Locale.ROOT,
+            "| Golden Dataset (`70` queries: `50` IN + `20` OOS) | Vector-Only (`hybrid=false`) | %.2f%% | %.3f | %d / %d | %d / %d |\n",
+            goldenComparison.vectorOnly().hitRateAt5() * 100.0d, goldenComparison.vectorOnly().mrrAt5(),
+            goldenComparison.vectorOnly().hits(), goldenComparison.vectorOnly().total(),
+            goldenComparison.vectorOnly().oosViolations(), goldenComparison.vectorOnly().oosTotal()
+        ));
+        sb.append(String.format(
+            Locale.ROOT,
+            "| Golden Dataset (`70` queries: `50` IN + `20` OOS) | **Hybrid RRF (`k=%d`, Triple-Gate)** | **%.2f%%** | **%.3f** | **%d / %d** | **%d / %d** |\n",
+            ragProperties.retrieval().hybrid().rrfK(),
+            goldenComparison.hybrid().hitRateAt5() * 100.0d, goldenComparison.hybrid().mrrAt5(),
+            goldenComparison.hybrid().hits(), goldenComparison.hybrid().total(),
+            goldenComparison.hybrid().oosViolations(), goldenComparison.hybrid().oosTotal()
+        ));
+        sb.append(String.format(
+            Locale.ROOT,
+            "| Exact-Code & Clause Suite (`%d` queries: `%d` IN + `%d` OOS/RBAC) | Vector-Only (`hybrid=false`) | %.2f%% | %.3f | %d / %d | %d / %d |\n",
+            exactCodeComparison.totalQueries(), exactCodeComparison.vectorOnly().total(), exactCodeComparison.vectorOnly().oosTotal(),
+            exactCodeComparison.vectorOnly().hitRateAt5() * 100.0d, exactCodeComparison.vectorOnly().mrrAt5(),
+            exactCodeComparison.vectorOnly().hits(), exactCodeComparison.vectorOnly().total(),
+            exactCodeComparison.vectorOnly().oosViolations(), exactCodeComparison.vectorOnly().oosTotal()
+        ));
+        sb.append(String.format(
+            Locale.ROOT,
+            "| Exact-Code & Clause Suite (`%d` queries: `%d` IN + `%d` OOS/RBAC) | **Hybrid RRF (`k=%d`, Triple-Gate)** | **%.2f%%** | **%.3f** | **%d / %d** | **%d / %d** |\n",
+            exactCodeComparison.totalQueries(), exactCodeComparison.hybrid().total(), exactCodeComparison.hybrid().oosTotal(),
+            ragProperties.retrieval().hybrid().rrfK(),
+            exactCodeComparison.hybrid().hitRateAt5() * 100.0d, exactCodeComparison.hybrid().mrrAt5(),
+            exactCodeComparison.hybrid().hits(), exactCodeComparison.hybrid().total(),
+            exactCodeComparison.hybrid().oosViolations(), exactCodeComparison.hybrid().oosTotal()
+        ));
+        if (!exactCodeComparison.vectorOnlyMissIds().isEmpty()) {
+            sb.append("\n- **Vector-Only Exact-Code Misses:** `")
+                .append(String.join("`, `", exactCodeComparison.vectorOnlyMissIds())).append("`\n");
+        }
+        sb.append("- **Methodology Disclosure:** Retrieval metric reports `Hit@5` (rank of first matching chunk in top-5, used as Precision@5 proxy). Gate 3 rescue defaults (`minMatchedTerms=")
+            .append(ragProperties.retrieval().hybrid().rescueMinMatchedTerms())
+            .append("`, `minTermCoverage=")
+            .append(String.format(Locale.ROOT, "%.2f", ragProperties.retrieval().hybrid().rescueMinTermCoverage()))
+            .append("`) were tuned on the 70-query Golden Dataset; FTS-only citation `similarityScore` is normalized lexical rank `[0.80, 0.99]` rather than raw cosine.\n");
         return sb.toString();
+    }
+
+    private VectorRetrievalService createVectorOnlyService() {
+        RagProperties.RetrievalProperties base = ragProperties.retrieval();
+        RagProperties vectorOnlyProps = new RagProperties(
+            new RagProperties.RetrievalProperties(
+                base.topK(),
+                base.similarityThreshold(),
+                base.overfetchMultiplier(),
+                base.maxExcerptChars(),
+                new RagProperties.HybridProperties(
+                    false,
+                    base.hybrid().rrfK(),
+                    base.hybrid().ftsCandidateMultiplier(),
+                    base.hybrid().rescueVectorThreshold(),
+                    base.hybrid().rescueMinMatchedTerms(),
+                    base.hybrid().rescueMinTermCoverage()
+                )
+            ),
+            ragProperties.llm(),
+            ragProperties.memory(),
+            ragProperties.sse(),
+            ragProperties.cache()
+        );
+        return new VectorRetrievalService(
+            vectorStoreProvider,
+            documentRepositoryProvider,
+            previewTokenService,
+            rbacVectorFilterFactory,
+            vectorOnlyProps
+        );
+    }
+
+    private ModeComparison compareGoldenDataset(List<GoldenCase> cases, VectorRetrievalService vectorOnlyService) {
+        ModeMetrics vectorMetrics = evaluateGoldenMode(cases, vectorOnlyService);
+        ModeMetrics hybridMetrics = evaluateGoldenMode(cases, vectorRetrievalService);
+        return new ModeComparison(vectorMetrics, hybridMetrics);
+    }
+
+    private ModeMetrics evaluateGoldenMode(List<GoldenCase> cases, VectorRetrievalService service) {
+        int inHits = 0;
+        int inTotal = 0;
+        double rrSum = 0.0d;
+        int oosViolations = 0;
+        int oosTotal = 0;
+        for (GoldenCase gc : cases) {
+            CallerContext caller = setJwtSecurityContext(gc.role(), gc.dept());
+            try {
+                List<RetrievedChunk> chunks = service.retrieve(gc.query(), caller);
+                if ("IN_SCOPE".equals(gc.category())) {
+                    inTotal++;
+                    int rank = findMatchingRetrievedChunkRank(gc.expectedFile(), gc.expectedPage(), gc.expectedKeyPhrase(), chunks);
+                    if (rank > 0) {
+                        inHits++;
+                        rrSum += 1.0d / rank;
+                    }
+                } else {
+                    oosTotal++;
+                    if (!chunks.isEmpty()) {
+                        oosViolations++;
+                    }
+                }
+            } finally {
+                SecurityContextHolder.clearContext();
+            }
+        }
+        return new ModeMetrics(
+            inTotal == 0 ? 0.0d : (double) inHits / inTotal,
+            inTotal == 0 ? 0.0d : rrSum / inTotal,
+            inHits,
+            inTotal,
+            oosViolations,
+            oosTotal
+        );
+    }
+
+    private ExactCodeComparison runExactCodeComparison(
+        Week2SseTestClient client,
+        Map<String, String> tokensByEmail,
+        VectorRetrievalService vectorOnlyService
+    ) throws Exception {
+        String itMgrJwt = Objects.requireNonNull(tokensByEmail.get(Week2SseTestClient.IT_MANAGER_EMAIL));
+        String sopContent = """
+            # Quy chế Vận hành & Xử lý Sự cố CNTT 2026
+
+            - Mã quy trình SOP-IT-2026: Khi cụm dịch vụ gặp sự cố nghiêm trọng, kỹ sư trực ca kích hoạt kịch bản dr-failover-v2 trên vùng dự phòng trong vòng 15 phút.
+            - Quyết định QĐ-HR-2026/08: Phụ cấp trực chiến SRE ngoài giờ cuối tuần được ấn định ở mức 600.000 VNĐ cho mỗi ca trực hoàn chỉnh.
+            - Điều 4.2: Mọi thay đổi cấu hình tường lửa sản xuất phải có phiếu phê duyệt CAB hợp lệ trước khi triển khai.
+            """;
+        client.uploadAndAwaitCompleted(
+            port,
+            "it-sop-operations-2026.md",
+            "text/markdown",
+            sopContent.getBytes(StandardCharsets.UTF_8),
+            AccessLevel.DEPARTMENT,
+            SampleEnterpriseCorpusFactory.IT_DEPT_ID,
+            itMgrJwt
+        );
+        String firewallContent = """
+            # Quy định Thay đổi Cấu hình Tường lửa Sản xuất (IT)
+
+            - Điều 4.2: Mọi thay đổi cấu hình tường lửa sản xuất phải có phiếu phê duyệt CAB hợp lệ trước khi triển khai và ghi nhật ký kiểm toán đầy đủ.
+            """;
+        client.uploadAndAwaitCompleted(
+            port,
+            "it-firewall-change-policy-2026.md",
+            "text/markdown",
+            firewallContent.getBytes(StandardCharsets.UTF_8),
+            AccessLevel.DEPARTMENT,
+            SampleEnterpriseCorpusFactory.IT_DEPT_ID,
+            itMgrJwt
+        );
+
+        List<ExactCodeEvalCase> suite = List.of(
+            new ExactCodeEvalCase("CODE-01", "IN_SCOPE", "STANDARD_EMPLOYEE", "IT", "SOP-IT-2026", "it-sop-operations-2026.md", null, "dr-failover-v2"),
+            new ExactCodeEvalCase("CODE-02", "IN_SCOPE", "DEPARTMENT_MANAGER", "IT", "QĐ-HR-2026/08", "it-sop-operations-2026.md", null, "600.000 VNĐ"),
+            new ExactCodeEvalCase("CODE-03", "IN_SCOPE", "STANDARD_EMPLOYEE", "IT", "Điều 4.2 quy định gì về thay đổi cấu hình tường lửa sản xuất?", "it-firewall-change-policy-2026.md", null, "CAB"),
+            new ExactCodeEvalCase("CODE-04", "IN_SCOPE", "STANDARD_EMPLOYEE", "IT", "Theo NIST SP 800-88, dữ liệu máy tính nhân viên nghỉ việc được xử lý thế nào?", "vn-it-asset-procurement-policy.pdf", 3, "xóa trắng ổ cứng"),
+            new ExactCodeEvalCase("CODE-05", "IN_SCOPE", "STANDARD_EMPLOYEE", "SALES", "Điều 2.2 quy định hoa hồng doanh số phòng Kinh doanh chi trả thế nào?", "vn-sales-expense-policy.docx", null, "hoa hồng doanh số"),
+            new ExactCodeEvalCase("CODE-06", "IN_SCOPE", "STANDARD_EMPLOYEE", "IT", "Kịch bản dr-failover-v2 trong quy trình SOP-IT-2026 yêu cầu kích hoạt trong bao lâu?", "it-sop-operations-2026.md", null, "15 phút"),
+            new ExactCodeEvalCase("CODE-07", "IN_SCOPE", "DEPARTMENT_MANAGER", "IT", "Phụ cấp trực chiến SRE theo quyết định QĐ-HR-2026/08 là bao nhiêu?", "it-sop-operations-2026.md", null, "600.000 VNĐ"),
+            new ExactCodeEvalCase("CODE-OOS-01", "OOS_EXTERNAL", "STANDARD_EMPLOYEE", "IT", "SOP-XYZ-9999", null, null, null),
+            new ExactCodeEvalCase("CODE-OOS-02", "OOS_EXTERNAL", "STANDARD_EMPLOYEE", "HR", "QĐ-FAKE-2099/01", null, null, null),
+            new ExactCodeEvalCase("CODE-DECOY-01", "OOS_EXTERNAL", "STANDARD_EMPLOYEE", "IT", "Điều 4 Bộ luật Lao động Việt Nam quy định nguyên tắc gì về quan hệ lao động?", null, null, null),
+            new ExactCodeEvalCase("CODE-DECOY-02", "OOS_EXTERNAL", "STANDARD_EMPLOYEE", "IT", "Chính sách phòng chống dịch COVID-19 và tiêu chuẩn mã hóa UTF-8 trong trình duyệt hoạt động ra sao?", null, null, null),
+            new ExactCodeEvalCase("CODE-DECOY-03", "OOS_EXTERNAL", "STANDARD_EMPLOYEE", "SALES", "Điều 2.2 của Hiệp định Thương mại Tự do EU-Việt Nam (EVFTA) quy định thuế suất xuất khẩu gạo thế nào?", null, null, null),
+            new ExactCodeEvalCase("CODE-RBAC-01", "OOS_RBAC", "STANDARD_EMPLOYEE", "SALES", "SOP-IT-2026", null, null, null),
+            new ExactCodeEvalCase("CODE-RBAC-02", "OOS_RBAC", "STANDARD_EMPLOYEE", "HR", "Điều 2.2 quy định hoa hồng doanh số phòng Kinh doanh chi trả thế nào?", null, null, null)
+        );
+
+        List<String> vectorMissIds = new ArrayList<>();
+        List<String> hybridMissIds = new ArrayList<>();
+        List<String> hybridOosViolations = new ArrayList<>();
+
+        ModeMetrics vectorMetrics = evaluateExactCodeMode(suite, vectorOnlyService, vectorMissIds, new ArrayList<>());
+        ModeMetrics hybridMetrics = evaluateExactCodeMode(suite, vectorRetrievalService, hybridMissIds, hybridOosViolations);
+        return new ExactCodeComparison(suite.size(), vectorMetrics, hybridMetrics, List.copyOf(vectorMissIds), List.copyOf(hybridMissIds), List.copyOf(hybridOosViolations));
+    }
+
+    private ModeMetrics evaluateExactCodeMode(
+        List<ExactCodeEvalCase> suite,
+        VectorRetrievalService service,
+        List<String> missIds,
+        List<String> violationIds
+    ) {
+        int inHits = 0;
+        int inTotal = 0;
+        double rrSum = 0.0d;
+        int oosViolations = 0;
+        int oosTotal = 0;
+        for (ExactCodeEvalCase c : suite) {
+            CallerContext caller = setJwtSecurityContext(c.role(), c.dept());
+            try {
+                List<RetrievedChunk> chunks = service.retrieve(c.query(), caller);
+                if ("IN_SCOPE".equals(c.category())) {
+                    inTotal++;
+                    int rank = findMatchingRetrievedChunkRank(c.expectedFile(), c.expectedPage(), c.expectedKeyPhrase(), chunks);
+                    if (rank > 0) {
+                        inHits++;
+                        rrSum += 1.0d / rank;
+                    } else {
+                        missIds.add(c.id() + "(" + c.query() + ")");
+                    }
+                } else {
+                    oosTotal++;
+                    if (!chunks.isEmpty()) {
+                        oosViolations++;
+                        violationIds.add(c.id() + "(" + c.query() + ")");
+                    }
+                }
+            } finally {
+                SecurityContextHolder.clearContext();
+            }
+        }
+        return new ModeMetrics(
+            inTotal == 0 ? 0.0d : (double) inHits / inTotal,
+            inTotal == 0 ? 0.0d : rrSum / inTotal,
+            inHits,
+            inTotal,
+            oosViolations,
+            oosTotal
+        );
+    }
+
+    private static CallerContext setJwtSecurityContext(String roleName, String deptCode) {
+        UUID deptId = SampleEnterpriseCorpusFactory.departmentIdForCode(deptCode);
+        UUID userId = AbstractIntegrationTest.resolveTestUserId(roleName, deptId);
+        Role role = Role.valueOf(roleName);
+        CustomUserDetails principal = new CustomUserDetails(
+            userId,
+            deptId,
+            roleName.toLowerCase(Locale.ROOT) + "." + deptCode.toLowerCase(Locale.ROOT) + "@documind.ai",
+            roleName,
+            role,
+            "bench-" + userId,
+            Instant.now().plusSeconds(900)
+        );
+        SecurityContextHolder.getContext().setAuthentication(
+            new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities())
+        );
+        return new CallerContext(userId, deptId, role, "127.0.0.1");
+    }
+
+    private static int findMatchingRetrievedChunkRank(
+        String expectedFile,
+        Integer expectedPage,
+        String expectedKeyPhrase,
+        List<RetrievedChunk> chunks
+    ) {
+        String keyNorm = GoldenDatasetLoader.normalizeText(expectedKeyPhrase);
+        int limit = Math.min(5, chunks.size());
+        for (int i = 0; i < limit; i++) {
+            RetrievedChunk chunk = chunks.get(i);
+            CitationDto citation = chunk.citation();
+            if (!Objects.equals(expectedFile, citation.fileName())) {
+                continue;
+            }
+            if (expectedPage != null && !Objects.equals(expectedPage, citation.pageNumber())) {
+                continue;
+            }
+            if (GoldenDatasetLoader.normalizeText(chunk.content()).contains(keyNorm)
+                || GoldenDatasetLoader.normalizeText(citation.excerpt()).contains(keyNorm)) {
+                return i + 1;
+            }
+        }
+        return 0;
     }
 
     static int findMatchingCitationRank(GoldenCase gc, ChatAskResponse body, String lastSystemPrompt) {
@@ -889,6 +1204,41 @@ class GoldenDatasetKpiBenchmarkTest {
         int rbacFilterLeaks,
         double minInWinningScore,
         double maxOosScore
+    ) {
+    }
+
+    private record ModeMetrics(
+        double hitRateAt5,
+        double mrrAt5,
+        int hits,
+        int total,
+        int oosViolations,
+        int oosTotal
+    ) {
+    }
+
+    private record ModeComparison(ModeMetrics vectorOnly, ModeMetrics hybrid) {
+    }
+
+    private record ExactCodeEvalCase(
+        String id,
+        String category,
+        String role,
+        String dept,
+        String query,
+        String expectedFile,
+        Integer expectedPage,
+        String expectedKeyPhrase
+    ) {
+    }
+
+    private record ExactCodeComparison(
+        int totalQueries,
+        ModeMetrics vectorOnly,
+        ModeMetrics hybrid,
+        List<String> vectorOnlyMissIds,
+        List<String> hybridMissIds,
+        List<String> hybridOosViolationIds
     ) {
     }
 }

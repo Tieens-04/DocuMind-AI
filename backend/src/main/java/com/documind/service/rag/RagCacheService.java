@@ -267,6 +267,9 @@ public class RagCacheService {
         if (!ragProperties.cache().enabled() || departmentRepositorySupplier.get() == null) {
             return CacheLookupResult.miss(capturedVersion, null, l1Nanos, 0L, 0L);
         }
+        if (HybridQueryParser.parse(normalizedQuestion).shouldBypassL2SemanticCache()) {
+            return CacheLookupResult.miss(capturedVersion, null, l1Nanos, 0L, 0L);
+        }
 
         SemanticCacheVectorRepository l2Repo = semanticCacheRepositorySupplier.get();
         EmbeddingModel embeddingModel = embeddingModelSupplier.get();
@@ -424,7 +427,8 @@ public class RagCacheService {
             String l1Key = buildStandaloneL1Key(scopeKey, capturedVersion, queryHash);
             CachedResponsePayload payload = new CachedResponsePayload(finalAnswer, null, citationPayloads, modelProvider);
 
-            SemanticCacheVectorRepository l2Repo = semanticCacheRepositorySupplier.get();
+            boolean bypassL2 = HybridQueryParser.parse(normalizedQuestion).shouldBypassL2SemanticCache();
+            SemanticCacheVectorRepository l2Repo = bypassL2 ? null : semanticCacheRepositorySupplier.get();
             if (l2Repo != null) {
                 float[] vectorToStore = existingQueryEmbedding;
                 if (vectorToStore == null || vectorToStore.length == 0) {
