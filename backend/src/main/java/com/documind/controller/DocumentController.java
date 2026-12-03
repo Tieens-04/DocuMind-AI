@@ -12,6 +12,7 @@ import com.documind.service.document.CallerContext;
 import com.documind.service.document.CallerContextResolver;
 import com.documind.service.document.DocumentService;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
@@ -64,10 +65,11 @@ public class DocumentController {
         summary = "Upload document",
         description = "Validates file signature, streams to MinIO object storage, records metadata, and queues asynchronous ingestion"
     )
+    @ApiResponse(responseCode = "202", description = "Document upload accepted for asynchronous ingestion")
     public ResponseEntity<DocumentResponse> uploadDocument(
-        @RequestPart("file") MultipartFile file,
-        @RequestParam(name = "accessLevel", required = false) AccessLevel accessLevel,
-        @RequestParam(name = "departmentId", required = false) UUID departmentId,
+        @Parameter(description = "Document file (.pdf, .docx, .txt, .md; max 50MB)") @RequestPart("file") MultipartFile file,
+        @Parameter(description = "Target access level (PUBLIC, DEPARTMENT, CONFIDENTIAL); defaults to DEPARTMENT") @RequestParam(name = "accessLevel", required = false) AccessLevel accessLevel,
+        @Parameter(description = "Target department UUID (SYSTEM_ADMIN only; ignored or validated for DEPARTMENT_MANAGER)") @RequestParam(name = "departmentId", required = false) UUID departmentId,
         HttpServletRequest request
     ) {
         CallerContext caller = callerContextResolver.resolve(request);
@@ -81,12 +83,12 @@ public class DocumentController {
         description = "Returns paginated documents visible to the caller sorted by creation timestamp descending with optional filters"
     )
     public PageResponse<DocumentResponse> listDocuments(
-        @RequestParam(name = "departmentId", required = false) UUID departmentId,
-        @RequestParam(name = "status", required = false) DocumentStatus status,
-        @RequestParam(name = "accessLevel", required = false) AccessLevel accessLevel,
-        @RequestParam(name = "q", required = false) String query,
-        @RequestParam(name = "page", defaultValue = "0") int page,
-        @RequestParam(name = "size", defaultValue = "20") int size,
+        @Parameter(description = "Optional department UUID filter within caller's RBAC scope") @RequestParam(name = "departmentId", required = false) UUID departmentId,
+        @Parameter(description = "Optional ingestion status filter") @RequestParam(name = "status", required = false) DocumentStatus status,
+        @Parameter(description = "Optional access level filter") @RequestParam(name = "accessLevel", required = false) AccessLevel accessLevel,
+        @Parameter(description = "Case-insensitive file name search keyword", example = "handbook") @RequestParam(name = "q", required = false) String query,
+        @Parameter(description = "Zero-based page index", example = "0") @RequestParam(name = "page", defaultValue = "0") int page,
+        @Parameter(description = "Page size (1..100)", example = "20") @RequestParam(name = "size", defaultValue = "20") int size,
         HttpServletRequest request
     ) {
         CallerContext caller = callerContextResolver.resolve(request);
@@ -99,7 +101,7 @@ public class DocumentController {
         description = "Returns metadata for a single document when visible to the caller's role and department scope"
     )
     public DocumentResponse getDocument(
-        @PathVariable("id") UUID id,
+        @Parameter(description = "Document UUID") @PathVariable("id") UUID id,
         HttpServletRequest request
     ) {
         CallerContext caller = callerContextResolver.resolve(request);
@@ -112,7 +114,7 @@ public class DocumentController {
         description = "Returns current ingestion lifecycle state, indexed chunk count, and version for a document"
     )
     public DocumentStatusResponse getDocumentStatus(
-        @PathVariable("id") UUID id,
+        @Parameter(description = "Document UUID") @PathVariable("id") UUID id,
         HttpServletRequest request
     ) {
         CallerContext caller = callerContextResolver.resolve(request);
@@ -126,8 +128,8 @@ public class DocumentController {
     )
     @ApiResponse(responseCode = "200", description = "Short-lived inline preview URL issued")
     public DocumentPreviewUrlResponse getDocumentPreviewUrl(
-        @PathVariable("id") UUID id,
-        @RequestParam(name = "page", required = false) Integer page,
+        @Parameter(description = "Document UUID") @PathVariable("id") UUID id,
+        @Parameter(description = "Optional 1-based PDF page number appended as #page=N", example = "4") @RequestParam(name = "page", required = false) Integer page,
         HttpServletRequest request
     ) {
         CallerContext caller = callerContextResolver.resolve(request);
@@ -137,12 +139,12 @@ public class DocumentController {
     @GetMapping("/{id}/content")
     @Operation(
         summary = "Stream inline document content",
-        description = "Re-verifies signed preview token, active user session revocation, and live document RBAC ACL at download time before streaming from MinIO"
+        description = "Re-verifies the required signed preview token, active user session revocation, and live document RBAC ACL at download time before streaming from MinIO"
     )
     public void streamDocumentContent(
-        @PathVariable("id") UUID id,
-        @RequestParam(name = "token", required = false) String token,
-        @RequestHeader(name = HttpHeaders.RANGE, required = false) String rangeHeader,
+        @Parameter(description = "Document UUID") @PathVariable("id") UUID id,
+        @Parameter(description = "Required short-lived HMAC-signed preview token from GET /api/v1/documents/{id}/preview-url", required = true) @RequestParam(name = "token", required = false) String token,
+        @Parameter(description = "Optional HTTP byte range header for partial PDF streaming", example = "bytes=0-65535") @RequestHeader(name = HttpHeaders.RANGE, required = false) String rangeHeader,
         HttpServletRequest request,
         HttpServletResponse response
     ) throws IOException {
@@ -156,9 +158,9 @@ public class DocumentController {
     )
     @ApiResponse(responseCode = "202", description = "Document replacement accepted for asynchronous re-indexing")
     public ResponseEntity<DocumentResponse> replaceDocument(
-        @PathVariable("id") UUID id,
-        @RequestPart("file") MultipartFile file,
-        @RequestParam(name = "accessLevel", required = false) AccessLevel accessLevel,
+        @Parameter(description = "Document UUID") @PathVariable("id") UUID id,
+        @Parameter(description = "Replacement document file (.pdf, .docx, .txt, .md; max 50MB)") @RequestPart("file") MultipartFile file,
+        @Parameter(description = "Optional updated access level") @RequestParam(name = "accessLevel", required = false) AccessLevel accessLevel,
         HttpServletRequest request
     ) {
         CallerContext caller = callerContextResolver.resolve(request);
@@ -172,7 +174,7 @@ public class DocumentController {
         description = "Updates document name, access level, or (for SYSTEM_ADMIN) department ownership and propagates chunk metadata"
     )
     public DocumentResponse updateDocumentMetadata(
-        @PathVariable("id") UUID id,
+        @Parameter(description = "Document UUID") @PathVariable("id") UUID id,
         @Valid @RequestBody UpdateDocumentMetadataRequest body,
         HttpServletRequest request
     ) {
@@ -185,8 +187,9 @@ public class DocumentController {
         summary = "Delete document",
         description = "Hard-deletes document metadata and vector chunks, then removes the storage object after commit"
     )
+    @ApiResponse(responseCode = "204", description = "Document, chunks, and storage object deleted")
     public ResponseEntity<Void> deleteDocument(
-        @PathVariable("id") UUID id,
+        @Parameter(description = "Document UUID") @PathVariable("id") UUID id,
         HttpServletRequest request
     ) {
         CallerContext caller = callerContextResolver.resolve(request);

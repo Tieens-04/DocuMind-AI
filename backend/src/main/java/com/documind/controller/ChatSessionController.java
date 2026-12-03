@@ -9,6 +9,8 @@ import com.documind.service.chat.ChatSessionService;
 import com.documind.service.document.CallerContext;
 import com.documind.service.document.CallerContextResolver;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -52,6 +54,7 @@ public class ChatSessionController {
         summary = "Create chat session",
         description = "Creates a new chat session owned by the authenticated user. When title is omitted or blank, defaults to 'Cuộc hội thoại mới' and auto-titles from the first question."
     )
+    @ApiResponse(responseCode = "201", description = "Chat session created")
     public ResponseEntity<ChatSessionResponse> createSession(
         @Valid @RequestBody(required = false) CreateChatSessionRequest body,
         HttpServletRequest request
@@ -68,8 +71,8 @@ public class ChatSessionController {
         description = "Returns paginated chat sessions owned by the authenticated user sorted by last activity descending"
     )
     public PageResponse<ChatSessionResponse> listSessions(
-        @RequestParam(name = "page", defaultValue = "0") int page,
-        @RequestParam(name = "size", defaultValue = "20") int size,
+        @Parameter(description = "Zero-based page index", example = "0") @RequestParam(name = "page", defaultValue = "0") int page,
+        @Parameter(description = "Page size (1..100)", example = "20") @RequestParam(name = "size", defaultValue = "20") int size,
         HttpServletRequest request
     ) {
         CallerContext caller = callerContextResolver.resolve(request);
@@ -82,7 +85,7 @@ public class ChatSessionController {
         description = "Returns metadata for a single chat session owned by the authenticated user (404 if absent or owned by another user)"
     )
     public ChatSessionResponse getSession(
-        @PathVariable("id") UUID id,
+        @Parameter(description = "Chat session UUID") @PathVariable("id") UUID id,
         HttpServletRequest request
     ) {
         CallerContext caller = callerContextResolver.resolve(request);
@@ -95,7 +98,7 @@ public class ChatSessionController {
         description = "Returns chronological (ASC) conversation turns with freshly signed citation URLs for currently authorized documents and redaction for reclassified restricted documents"
     )
     public List<ChatMessageResponse> listMessages(
-        @PathVariable("id") UUID id,
+        @Parameter(description = "Chat session UUID") @PathVariable("id") UUID id,
         HttpServletRequest request
     ) {
         CallerContext caller = callerContextResolver.resolve(request);
@@ -108,7 +111,7 @@ public class ChatSessionController {
         description = "Updates the title of a chat session owned by the authenticated user"
     )
     public ChatSessionResponse renameSession(
-        @PathVariable("id") UUID id,
+        @Parameter(description = "Chat session UUID") @PathVariable("id") UUID id,
         @Valid @RequestBody RenameChatSessionRequest body,
         HttpServletRequest request
     ) {
@@ -121,8 +124,9 @@ public class ChatSessionController {
         summary = "Delete chat session",
         description = "Hard-deletes an owned chat session and cascades message deletion while preserving FinOps audit logs"
     )
+    @ApiResponse(responseCode = "204", description = "Chat session and its messages deleted")
     public ResponseEntity<Void> deleteSession(
-        @PathVariable("id") UUID id,
+        @Parameter(description = "Chat session UUID") @PathVariable("id") UUID id,
         HttpServletRequest request
     ) {
         CallerContext caller = callerContextResolver.resolve(request);

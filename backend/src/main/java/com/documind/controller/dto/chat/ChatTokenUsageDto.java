@@ -1,12 +1,18 @@
 package com.documind.controller.dto.chat;
 
+import io.swagger.v3.oas.annotations.media.Schema;
+
 /**
  * Aggregated FinOps token usage reported in SSE {@code event: done} (combining optional query rewrite
  * and streamed answer tokens).
  */
+@Schema(description = "Aggregated FinOps token consumption for a chat turn")
 public record ChatTokenUsageDto(
+    @Schema(description = "Prompt/input token count", example = "640")
     int promptTokens,
+    @Schema(description = "Completion/output token count", example = "28")
     int completionTokens,
+    @Schema(description = "Sum of promptTokens and completionTokens", example = "668")
     int totalTokens
 ) {
 

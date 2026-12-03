@@ -1,5 +1,6 @@
 package com.documind.controller.dto;
 
+import io.swagger.v3.oas.annotations.media.Schema;
 import org.springframework.data.domain.Page;
 
 import java.util.List;
@@ -9,10 +10,15 @@ import java.util.Objects;
  * Standardized paginated API response wrapper.
  */
 public record PageResponse<T>(
+    @Schema(description = "Items in the current page")
     List<T> items,
+    @Schema(description = "Zero-based current page index", example = "0")
     int page,
+    @Schema(description = "Requested page size", example = "20")
     int size,
+    @Schema(description = "Total matching elements across all pages", example = "42")
     long totalElements,
+    @Schema(description = "Total number of pages", example = "3")
     int totalPages
 ) {
 

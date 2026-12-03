@@ -10,6 +10,8 @@ import com.documind.infrastructure.security.ClientIpResolver;
 import com.documind.infrastructure.security.CustomUserDetails;
 import com.documind.service.auth.AuthService;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.security.SecurityRequirements;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
@@ -80,8 +82,9 @@ public class AuthController {
         summary = "Logout and revoke tokens",
         description = "Blacklists the active access token JTI in Redis and revokes either the supplied refresh token or all active sessions"
     )
+    @ApiResponse(responseCode = "204", description = "Access token blacklisted and refresh session(s) revoked")
     public ResponseEntity<Void> logout(
-        @AuthenticationPrincipal CustomUserDetails principal,
+        @Parameter(hidden = true) @AuthenticationPrincipal CustomUserDetails principal,
         @Valid @RequestBody(required = false) LogoutRequest requestBody,
         HttpServletRequest request
     ) {
@@ -98,7 +101,7 @@ public class AuthController {
         description = "Returns the authenticated user's profile and department metadata verified from PostgreSQL"
     )
     public ResponseEntity<UserProfileResponse> me(
-        @AuthenticationPrincipal CustomUserDetails principal
+        @Parameter(hidden = true) @AuthenticationPrincipal CustomUserDetails principal
     ) {
         if (principal == null) {
             throw new AuthenticationRequiredException("Authenticated security principal is required");
