@@ -109,6 +109,10 @@ management:
 springdoc:
   swagger-ui:
     path: /swagger-ui.html
+    persist-authorization: true
+    operations-sorter: alpha
+    tags-sorter: alpha
+    try-it-out-enabled: true
 
 documind:
   security:

@@ -7,6 +7,8 @@ import com.documind.controller.dto.admin.UpdateDepartmentRequest;
 import com.documind.infrastructure.security.CustomUserDetails;
 import com.documind.service.admin.AdminDepartmentService;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
@@ -46,9 +48,10 @@ public class AdminDepartmentController {
 
     @PostMapping
     @Operation(summary = "Create department", description = "Creates a new department with a unique normalized code")
+    @ApiResponse(responseCode = "201", description = "Department created")
     public ResponseEntity<AdminDepartmentResponse> createDepartment(
         @Valid @RequestBody CreateDepartmentRequest request,
-        @AuthenticationPrincipal CustomUserDetails principal
+        @Parameter(hidden = true) @AuthenticationPrincipal CustomUserDetails principal
     ) {
         AdminDepartmentResponse created = adminDepartmentService.createDepartment(request, CustomUserDetails.requireUserId(principal));
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
@@ -57,10 +60,10 @@ public class AdminDepartmentController {
     @GetMapping
     @Operation(summary = "List departments", description = "Returns paginated departments with optional keyword search")
     public PageResponse<AdminDepartmentResponse> listDepartments(
-        @RequestParam(name = "q", required = false) String query,
-        @RequestParam(name = "page", defaultValue = "0") int page,
-        @RequestParam(name = "size", defaultValue = "20") int size,
-        @AuthenticationPrincipal CustomUserDetails principal
+        @Parameter(description = "Case-insensitive search keyword across department code and name", example = "HR") @RequestParam(name = "q", required = false) String query,
+        @Parameter(description = "Zero-based page index", example = "0") @RequestParam(name = "page", defaultValue = "0") int page,
+        @Parameter(description = "Page size (1..100)", example = "20") @RequestParam(name = "size", defaultValue = "20") int size,
+        @Parameter(hidden = true) @AuthenticationPrincipal CustomUserDetails principal
     ) {
         return adminDepartmentService.listDepartments(query, page, size, CustomUserDetails.requireUserId(principal));
     }
@@ -68,8 +71,8 @@ public class AdminDepartmentController {
     @GetMapping("/{id}")
     @Operation(summary = "Get department by ID", description = "Returns metadata and cache version for a single department")
     public AdminDepartmentResponse getDepartment(
-        @PathVariable("id") UUID id,
-        @AuthenticationPrincipal CustomUserDetails principal
+        @Parameter(description = "Department UUID") @PathVariable("id") UUID id,
+        @Parameter(hidden = true) @AuthenticationPrincipal CustomUserDetails principal
     ) {
         return adminDepartmentService.getDepartment(id, CustomUserDetails.requireUserId(principal));
     }
@@ -77,9 +80,9 @@ public class AdminDepartmentController {
     @PatchMapping("/{id}")
     @Operation(summary = "Update department", description = "Partially updates department code, name, or description")
     public AdminDepartmentResponse updateDepartment(
-        @PathVariable("id") UUID id,
+        @Parameter(description = "Department UUID") @PathVariable("id") UUID id,
         @Valid @RequestBody UpdateDepartmentRequest request,
-        @AuthenticationPrincipal CustomUserDetails principal
+        @Parameter(hidden = true) @AuthenticationPrincipal CustomUserDetails principal
     ) {
         return adminDepartmentService.updateDepartment(id, request, CustomUserDetails.requireUserId(principal));
     }
@@ -89,9 +92,10 @@ public class AdminDepartmentController {
         summary = "Delete unused department",
         description = "Hard-deletes a department only when zero users and zero documents reference it; otherwise returns 409"
     )
+    @ApiResponse(responseCode = "204", description = "Unused department deleted")
     public ResponseEntity<Void> deleteDepartment(
-        @PathVariable("id") UUID id,
-        @AuthenticationPrincipal CustomUserDetails principal
+        @Parameter(description = "Department UUID") @PathVariable("id") UUID id,
+        @Parameter(hidden = true) @AuthenticationPrincipal CustomUserDetails principal
     ) {
         adminDepartmentService.deleteDepartment(id, CustomUserDetails.requireUserId(principal));
         return ResponseEntity.noContent().build();

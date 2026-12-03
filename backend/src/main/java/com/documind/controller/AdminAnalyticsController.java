@@ -9,6 +9,7 @@ import com.documind.domain.enums.AuditActionType;
 import com.documind.infrastructure.security.CustomUserDetails;
 import com.documind.service.admin.AdminAnalyticsService;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -49,9 +50,9 @@ public class AdminAnalyticsController {
         description = "Returns successful query count, L1/L2 cache hit ratio (%), average latency (ms), and total prompt/completion/overall tokens over [from, to) UTC"
     )
     public AdminAnalyticsSummaryResponse getSummary(
-        @RequestParam(name = "from", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) OffsetDateTime from,
-        @RequestParam(name = "to", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) OffsetDateTime to,
-        @AuthenticationPrincipal CustomUserDetails principal
+        @Parameter(description = "Inclusive UTC start timestamp (ISO-8601)", example = "2026-12-01T00:00:00Z") @RequestParam(name = "from", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) OffsetDateTime from,
+        @Parameter(description = "Exclusive UTC end timestamp (ISO-8601)", example = "2026-12-08T00:00:00Z") @RequestParam(name = "to", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) OffsetDateTime to,
+        @Parameter(hidden = true) @AuthenticationPrincipal CustomUserDetails principal
     ) {
         return adminAnalyticsService.getSummary(from, to, CustomUserDetails.requireUserId(principal));
     }
@@ -62,9 +63,9 @@ public class AdminAnalyticsController {
         description = "Aggregates chat query token consumption and cache hit metrics grouped by audit department (preserving null department attribution)"
     )
     public AdminDepartmentTokenUsageReportResponse getTokenUsageByDepartment(
-        @RequestParam(name = "from", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) OffsetDateTime from,
-        @RequestParam(name = "to", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) OffsetDateTime to,
-        @AuthenticationPrincipal CustomUserDetails principal
+        @Parameter(description = "Inclusive UTC start timestamp (ISO-8601)", example = "2026-12-01T00:00:00Z") @RequestParam(name = "from", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) OffsetDateTime from,
+        @Parameter(description = "Exclusive UTC end timestamp (ISO-8601)", example = "2026-12-08T00:00:00Z") @RequestParam(name = "to", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) OffsetDateTime to,
+        @Parameter(hidden = true) @AuthenticationPrincipal CustomUserDetails principal
     ) {
         return adminAnalyticsService.getTokenUsageByDepartment(from, to, CustomUserDetails.requireUserId(principal));
     }
@@ -75,9 +76,9 @@ public class AdminAnalyticsController {
         description = "Returns chronological UTC daily aggregates for successful queries, cache hits, and token consumption"
     )
     public AdminDailyTrendsResponse getDailyTrends(
-        @RequestParam(name = "from", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) OffsetDateTime from,
-        @RequestParam(name = "to", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) OffsetDateTime to,
-        @AuthenticationPrincipal CustomUserDetails principal
+        @Parameter(description = "Inclusive UTC start timestamp (ISO-8601)", example = "2026-12-01T00:00:00Z") @RequestParam(name = "from", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) OffsetDateTime from,
+        @Parameter(description = "Exclusive UTC end timestamp (ISO-8601)", example = "2026-12-08T00:00:00Z") @RequestParam(name = "to", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) OffsetDateTime to,
+        @Parameter(hidden = true) @AuthenticationPrincipal CustomUserDetails principal
     ) {
         return adminAnalyticsService.getDailyTrends(from, to, CustomUserDetails.requireUserId(principal));
     }
@@ -88,16 +89,16 @@ public class AdminAnalyticsController {
         description = "Returns paginated audit log events across all action types sorted by created_at DESC, id DESC"
     )
     public PageResponse<AdminAuditLogItemResponse> listAuditLogs(
-        @RequestParam(name = "from", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) OffsetDateTime from,
-        @RequestParam(name = "to", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) OffsetDateTime to,
-        @RequestParam(name = "actionType", required = false) AuditActionType actionType,
-        @RequestParam(name = "departmentId", required = false) UUID departmentId,
-        @RequestParam(name = "userId", required = false) UUID userId,
-        @RequestParam(name = "statusCode", required = false) Integer statusCode,
-        @RequestParam(name = "cacheHit", required = false) Boolean cacheHit,
-        @RequestParam(name = "page", defaultValue = "0") int page,
-        @RequestParam(name = "size", defaultValue = "20") int size,
-        @AuthenticationPrincipal CustomUserDetails principal
+        @Parameter(description = "Inclusive UTC start timestamp (ISO-8601)", example = "2026-12-01T00:00:00Z") @RequestParam(name = "from", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) OffsetDateTime from,
+        @Parameter(description = "Exclusive UTC end timestamp (ISO-8601)", example = "2026-12-08T00:00:00Z") @RequestParam(name = "to", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) OffsetDateTime to,
+        @Parameter(description = "Filter by audit action type") @RequestParam(name = "actionType", required = false) AuditActionType actionType,
+        @Parameter(description = "Filter by department UUID") @RequestParam(name = "departmentId", required = false) UUID departmentId,
+        @Parameter(description = "Filter by actor user UUID") @RequestParam(name = "userId", required = false) UUID userId,
+        @Parameter(description = "Filter by HTTP status code", example = "200") @RequestParam(name = "statusCode", required = false) Integer statusCode,
+        @Parameter(description = "Filter by RAG cache hit status") @RequestParam(name = "cacheHit", required = false) Boolean cacheHit,
+        @Parameter(description = "Zero-based page index", example = "0") @RequestParam(name = "page", defaultValue = "0") int page,
+        @Parameter(description = "Page size (1..100)", example = "20") @RequestParam(name = "size", defaultValue = "20") int size,
+        @Parameter(hidden = true) @AuthenticationPrincipal CustomUserDetails principal
     ) {
         return adminAnalyticsService.listAuditLogs(
             from,
