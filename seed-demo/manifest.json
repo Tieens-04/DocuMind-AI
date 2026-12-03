@@ -1,0 +1,93 @@
+{
+  "version": "1.0.0",
+  "departments": [
+    {
+      "code": "IT",
+      "name": "Công nghệ Thông tin",
+      "id": "11111111-1111-1111-1111-111111111111"
+    },
+    {
+      "code": "HR",
+      "name": "Hành chính Nhân sự",
+      "id": "22222222-2222-2222-2222-222222222222"
+    },
+    {
+      "code": "SALES",
+      "name": "Kinh doanh & Phát triển Thị trường",
+      "id": "33333333-3333-3333-3333-333333333333"
+    }
+  ],
+  "accounts": [
+    {
+      "email": "admin@documind.ai",
+      "role": "SYSTEM_ADMIN",
+      "departmentCode": "IT"
+    },
+    {
+      "email": "manager.hr@documind.ai",
+      "role": "DEPARTMENT_MANAGER",
+      "departmentCode": "HR"
+    },
+    {
+      "email": "employee.sales@documind.ai",
+      "role": "STANDARD_EMPLOYEE",
+      "departmentCode": "SALES"
+    }
+  ],
+  "documents": [
+    {
+      "key": "vn-hr-handbook",
+      "filename": "vn-hr-handbook-2026.pdf",
+      "mimeType": "application/pdf",
+      "departmentCode": "HR",
+      "departmentId": "22222222-2222-2222-2222-222222222222",
+      "accessLevel": "DEPARTMENT",
+      "pages": 3
+    },
+    {
+      "key": "vn-sales-expense",
+      "filename": "vn-sales-expense-policy.docx",
+      "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "departmentCode": "SALES",
+      "departmentId": "33333333-3333-3333-3333-333333333333",
+      "accessLevel": "DEPARTMENT",
+      "pages": null
+    },
+    {
+      "key": "en-infosec-standard",
+      "filename": "en-infosec-access-standard.md",
+      "mimeType": "text/markdown",
+      "departmentCode": "IT",
+      "departmentId": "11111111-1111-1111-1111-111111111111",
+      "accessLevel": "PUBLIC",
+      "pages": null
+    },
+    {
+      "key": "en-cloud-runbook",
+      "filename": "en-cloud-release-runbook.pdf",
+      "mimeType": "application/pdf",
+      "departmentCode": "IT",
+      "departmentId": "11111111-1111-1111-1111-111111111111",
+      "accessLevel": "CONFIDENTIAL",
+      "pages": 3
+    },
+    {
+      "key": "bilingual-hybrid-work",
+      "filename": "bilingual-hybrid-work-charter.txt",
+      "mimeType": "text/plain",
+      "departmentCode": "HR",
+      "departmentId": "22222222-2222-2222-2222-222222222222",
+      "accessLevel": "PUBLIC",
+      "pages": null
+    },
+    {
+      "key": "vn-it-asset-procurement",
+      "filename": "vn-it-asset-procurement-policy.pdf",
+      "mimeType": "application/pdf",
+      "departmentCode": "IT",
+      "departmentId": "11111111-1111-1111-1111-111111111111",
+      "accessLevel": "DEPARTMENT",
+      "pages": 3
+    }
+  ]
+}

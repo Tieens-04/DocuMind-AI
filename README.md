@@ -1,4 +1,4 @@
-# DocuMind AI
+# DocuMind AI — Release `v1.0.0`
 
 **Enterprise Intelligent Document & Knowledge Base Assistant** — A production-hardened, multi-tenant RBAC RAG platform built with **Java 21 (Virtual Threads)**, **Spring Boot 3.4.5**, **Spring AI 1.0.3 GA**, **PostgreSQL 16 (`pgvector` + FTS)**, **Redis 7**, **MinIO**, and **Next.js App Router**.
 
@@ -8,14 +8,47 @@ DocuMind AI enables enterprise teams to upload internal policy documents (`.pdf`
 
 ## Table of Contents
 
+- [Product Walkthrough](#product-walkthrough)
+- [Milestone 4 Acceptance Matrix (5/6 PASS + 1 Waived)](#milestone-4-acceptance-matrix-56-pass--1-waived)
 - [System Architecture](#system-architecture)
 - [Hybrid RAG, RBAC & Two-Tier Cache Flow](#hybrid-rag-rbac--two-tier-cache-flow)
 - [Core Security & RAG Invariants](#core-security--rag-invariants)
 - [Verified Benchmarks (Days 22–25)](#verified-benchmarks-days-2225)
 - [Architecture Decision Records (ADRs)](#architecture-decision-records-adrs)
-- [Quickstart (FlintFlow-Safe Ports)](#quickstart-flintflow-safe-ports)
+- [Quickstart — One-Command Demo Startup](#quickstart--one-command-demo-startup)
 - [Interactive Swagger UI (OpenAPI 3)](#interactive-swagger-ui-openapi-3)
 - [Testing, CI & Quality Gates](#testing-ci--quality-gates)
+
+---
+
+## Product Walkthrough
+
+Screenshots below were captured directly against the live Docker Compose v1.0.0 stack via Playwright (`--headed`, `1440x900`) seeded with the 6-document bilingual Golden Corpus (`seed-demo/manifest.json`).
+
+### 1. Enterprise Authentication & Role Entry (`/login`)
+![DocuMind AI Enterprise Login](docs/screenshots/01-login-demo-accounts.png)
+
+### 2. Typed SSE Streaming Chat, Citations & Page-Anchored PDF Preview (`/chat`)
+![SSE Chat with Grounded Citation Drawer and PDF Preview](docs/screenshots/02-chat-sse-citation-pdf-preview.png)
+
+### 3. RBAC-Scoped Document Vault & Async Ingestion Status (`/documents`)
+![Documents RBAC Vault with 6 Golden Corpus Files](docs/screenshots/03-documents-rbac-vault.png)
+
+### 4. Admin FinOps Analytics & Immutable Audit Trail (`/admin/analytics`)
+![Admin FinOps Dashboard and Audit Log](docs/screenshots/04-admin-finops-dashboard.png)
+
+---
+
+## Milestone 4 Acceptance Matrix (5/6 PASS + 1 Waived)
+
+| # | Requirement / Gate | Target | Verified Result (v1.0.0) | Verdict | Evidence Source |
+|---|---|---|---|---|---|
+| **1** | **Retrieval Precision@5 (`Hit@5`)** | `>= 85%` | **`100.00%`** (`50 / 50` Golden, `MRR@5 = 0.990`; `7 / 7` Exact-Code) | **PASS** | [`eval/BENCHMARK_REPORT.md`](eval/BENCHMARK_REPORT.md) |
+| **2** | **Repeated-Query Cache Hit Ratio** | `>= 30%–40%` | **`53.85%`** (`70 / 130`: `50` L1 + `20` L2, `0` cross-scope bleed) | **PASS** | [`eval/BENCHMARK_REPORT.md`](eval/BENCHMARK_REPORT.md) |
+| **3** | **Out-of-Scope Hallucination Rate** | `= 0%` | **`0.00%`** (`0 / 20` OOS & cross-dept RBAC violations; `0` LLM calls) | **PASS** | [`eval/BENCHMARK_REPORT.md`](eval/BENCHMARK_REPORT.md) |
+| **4** | **Backend Test Coverage (JaCoCo)** | `>= 75%` | **`92.68%`** Instruction · **`92.51%`** Line · **`76.46%`** Branch (`13/13` packages `>= 75%`) | **PASS** | `.\mvnw.cmd verify` (`backend/pom.xml`) |
+| **5** | **Response Latency (Cached / Uncached)** | Cached `< 100ms` / Uncached `< 2.5s` | Cached L1 TTFT `p95` = **`88.05ms`** (`40` VUs, PASS); cached end-to-end `p95` = `179.63ms`; uncached `p95` = `16.72s` (`120` VUs, CPU-only `bge-m3`) & live Groq `p95` = `2.70s` (`4` VUs) | **WAIVED** (`DA-29` Human SLA Waiver) | [`load-tests/LOAD_TEST_REPORT.md`](load-tests/LOAD_TEST_REPORT.md) |
+| **6** | **High-Concurrency Resilience** | `>= 100` chats + `>= 20` uploads | **`120` simultaneous VUs** (`100` chats + `20` uploads): **`0.00%` `5xx`**, **`100.00%` (`440/440`) checks**, `20/20` ingested | **PASS** | [`load-tests/LOAD_TEST_REPORT.md`](load-tests/LOAD_TEST_REPORT.md) |
 
 ---
 
@@ -135,9 +168,9 @@ Mixed `120`-VU burst (`40` cached chats across `40` `SALES` users + `60` uncache
 | **Mixed 120-VU `http_req_failed`** | `0%` | `61.48%` (`83 / 135`) | **`0.00%`** (`0 / 209`) | **PASS** |
 | **Mixed 120-VU Functional Checks** | `100%` | `24.31%` (`107 / 440`) | **`100.00%`** (`440 / 440`, `20/20` uploads ingested) | **PASS** |
 | **Isolated 40-VU `cached_ttft_ms` (`p95`)** | `< 100ms` | `1.52s` (mixed single-user lock contention) | **`88.05ms`** (`min=16ms`, `med=64.5ms`, `max=91ms`) | **PASS** |
-| **Isolated 40-VU `cached_duration_ms` (`p95`)** | `< 100ms` | `6.78s` | `179.63ms` (`min=95.27ms`, `med=135.28ms`) | DB ACL/audit verification overhead |
-| **Mixed 120-VU `uncached_ttft_ms` (`p95`)** | `< 2500ms` | `7.31s` (`46` failed `503`) | `16.72s` (`min=1.55s`, `med=9.19s`) | **CPU-only `bge-m3` bottleneck** (see below) |
-| **Live Groq 4-VU `live_ttft_ms` (`p95`)** | `< 2500ms` | — | `2.70s` (`min=2.41s`, `med=2.53s`) | CPU `bge-m3` + ~`1.5s` Groq TTFB |
+| **Isolated 40-VU `cached_duration_ms` (`p95`)** | `< 100ms` | `6.78s` | `179.63ms` (`min=95.27ms`, `med=135.28ms`) | **WAIVED (`DA-29`)** — DB ACL/audit verification overhead |
+| **Mixed 120-VU `uncached_ttft_ms` (`p95`)** | `< 2500ms` | `7.31s` (`46` failed `503`) | `16.72s` (`min=1.55s`, `med=9.19s`) | **WAIVED (`DA-29`)** — CPU-only `bge-m3` bottleneck (see below) |
+| **Live Groq 4-VU `live_ttft_ms` (`p95`)** | `< 2500ms` | — | `2.70s` (`min=2.41s`, `med=2.53s`) | **WAIVED (`DA-29`)** — CPU `bge-m3` + ~`1.5s` Groq TTFB |
 
 > [!NOTE]
 > **Transparent Hardware Disclosure (`bge-m3` CPU-Only Ceiling):** Benchmarks were executed on a Windows laptop with `Intel(R) Iris(R) Xe Graphics` (no CUDA VRAM), so local Ollama `bge-m3:latest` (`566.7M` F16) ran **CPU-only (`size_vram=0`)** at `236–255ms` per sequential embedding (`~4.1 embeds/sec`). Firing `60` uncached chats + `20` uploads simultaneously at `t=0` queues `80` embeddings for `~16–19s`. Production deployments targeting `< 2.5s` uncached TTFT under high concurrency require GPU-accelerated embedding inference or horizontally scaled embedding replicas.
@@ -156,9 +189,9 @@ Full design rationales, rejected alternatives, and source-code anchors live in [
 
 ---
 
-## Quickstart (FlintFlow-Safe Ports)
+## Quickstart — One-Command Demo Startup
 
-### 1. Canonical Host Port Allocation
+### 1. Canonical Host Port Allocation (FlintFlow-Safe)
 
 All host ports are parameterized in `.env.example` so DocuMind AI runs cleanly alongside other local stacks without port conflicts:
 
@@ -171,29 +204,44 @@ All host ports are parameterized in `.env.example` so DocuMind AI runs cleanly a
 | **Next.js Frontend** | `3002` | `3000` | `FRONTEND_PORT` |
 | **Ollama (Host Native)** | `11434` | — | `OLLAMA_BASE_URL` (`host.docker.internal:11434` from Docker) |
 
-### 2. Prerequisites & Local Launch
+### 2. Prerequisites & Zero-State One-Command Demo
 
-- Docker Desktop (running) + Ollama installed natively on the host
-- Groq API Key (`GROQ_API_KEY`) and optional Gemini fallback API Key (`GEMINI_API_KEY`)
+- **Docker Desktop** (running) + **Node.js 20+** + **Ollama** installed natively on the host
+- **Groq API Key** (`GROQ_API_KEY`) and optional **Gemini fallback API Key** (`GEMINI_API_KEY`)
 
 ```powershell
-# 1. Pull the multilingual 1024-dim embedding model once
+# 1. Pull the multilingual 1024-dim embedding model once (and ensure Ollama is serving)
 ollama pull bge-m3
 
-# 2. Configure local environment variables
-Copy-Item .env.example .env
-# Edit .env and set GROQ_API_KEY (and optional GEMINI_API_KEY)
+# 2. Create .env from .env.example only if missing, then set GROQ_API_KEY
+#    (start-demo also copies .env.example automatically when .env does not exist)
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 
-# 3. Start PostgreSQL, Redis, MinIO, Backend, and Frontend
-docker compose up -d --build
+# 3. One-command zero-state startup:
+#    resets only the documind-ai stack (-Clean), builds containers, waits for healthchecks,
+#    uploads the 6 Golden Corpus files (seed-demo/corpus/*) idempotently, and warms 5 SSE chat turns
+.\scripts\start-demo.ps1 -Clean
+```
 
-# 4. Verify backend health
-curl http://localhost:8081/actuator/health
+```bash
+# Linux / macOS equivalent (does not overwrite existing .env or require +x bit)
+[ -f .env ] || cp .env.example .env
+sh scripts/start-demo.sh --clean
+```
+
+Useful standalone demo commands:
+
+```powershell
+# Re-run idempotent corpus seeding without chat warmup (skips already-COMPLETED documents)
+node scripts/seed-demo.mjs --skip-chat
+
+# Regenerate the 4 headed Playwright screenshots (1440x900) into docs/screenshots/
+node scripts/capture-screenshots.mjs
 ```
 
 ### 3. Development Seed Accounts (`V3`, `dev` profile only)
 
-When `SPRING_PROFILES_ACTIVE=dev` (default in `.env.example`), Flyway seeds three test accounts via `V3__seed_dev_data.sql` (strictly excluded in `prod` via `application-prod.yml`):
+When `SPRING_PROFILES_ACTIVE=dev` (default in `.env.example`), Flyway seeds three test accounts via `V3__seed_dev_data.sql` (strictly excluded in `prod` via `application-prod.yml`), paired with the 6-document bilingual corpus in `seed-demo/manifest.json`:
 
 | Role | Department | Email | Password |
 |---|---|---|---|
