@@ -6,7 +6,7 @@ services:
     container_name: documind-postgres
     restart: unless-stopped
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "${BIND_HOST:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432"
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-documind}
       POSTGRES_USER: ${POSTGRES_USER:-documind}
@@ -36,7 +36,7 @@ services:
     container_name: documind-redis
     restart: unless-stopped
     ports:
-      - "${REDIS_PORT:-6380}:6379"
+      - "${BIND_HOST:-127.0.0.1}:${REDIS_PORT:-6380}:6379"
     command:
       - "redis-server"
       - "--appendonly"
@@ -59,8 +59,8 @@ services:
     container_name: documind-minio
     restart: unless-stopped
     ports:
-      - "${MINIO_API_PORT:-9000}:9000"
-      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+      - "${BIND_HOST:-127.0.0.1}:${MINIO_API_PORT:-9000}:9000"
+      - "${BIND_HOST:-127.0.0.1}:${MINIO_CONSOLE_PORT:-9001}:9001"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-documind_minio}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-documind_minio_secret}
@@ -107,6 +107,7 @@ services:
       PGVECTOR_HNSW_EF_SEARCH: ${PGVECTOR_HNSW_EF_SEARCH:-40}
       REDIS_HOST: redis
       REDIS_PORT: 6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
       REDIS_TIMEOUT: ${REDIS_TIMEOUT:-500ms}
       REDIS_CONNECT_TIMEOUT: ${REDIS_CONNECT_TIMEOUT:-1s}
       MINIO_ENDPOINT: http://minio:9000

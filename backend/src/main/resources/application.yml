@@ -1,6 +1,11 @@
 server:
   port: ${SERVER_PORT:8081}
   forward-headers-strategy: ${SERVER_FORWARD_HEADERS_STRATEGY:none}
+  error:
+    include-stacktrace: never
+    include-message: never
+    include-binding-errors: never
+    include-exception: false
   tomcat:
     max-swallow-size: 64MB
     remoteip:
@@ -52,6 +57,7 @@ spring:
     redis:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6380}
+      password: ${REDIS_PASSWORD:}
       timeout: ${REDIS_TIMEOUT:500ms}
       connect-timeout: ${REDIS_CONNECT_TIMEOUT:1s}
       repositories:
@@ -131,6 +137,7 @@ documind:
     region: ${MINIO_REGION:us-east-1}
     upload-timeout: 60s
     presigned-expiry: 15m
+    enforce-private-bucket: ${MINIO_ENFORCE_PRIVATE_BUCKET:true}
   ingestion:
     extraction:
       max-spool-bytes: 52428800
