@@ -87,7 +87,40 @@ class DockerComposeHardeningTest {
             .contains("192mb")
             .contains("NEXT_PUBLIC_DEMO_ACCOUNTS:-false")
             .contains("SERVER_FORWARD_HEADERS_STRATEGY: ${SERVER_FORWARD_HEADERS_STRATEGY:-none}")
-            .contains("RAG_CACHE_MAX_L1_ENTRIES: ${RAG_CACHE_MAX_L1_ENTRIES:-2000}");
+            .contains("RAG_CACHE_MAX_L1_ENTRIES: ${RAG_CACHE_MAX_L1_ENTRIES:-2000}")
+            .contains("${BIND_HOST:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432")
+            .contains("${BIND_HOST:-127.0.0.1}:${REDIS_PORT:-6380}:6379")
+            .contains("${BIND_HOST:-127.0.0.1}:${MINIO_API_PORT:-9000}:9000")
+            .contains("${BIND_HOST:-127.0.0.1}:${MINIO_CONSOLE_PORT:-9001}:9001")
+            .contains("REDIS_PASSWORD: ${REDIS_PASSWORD:-}");
+
+        String ciWorkflow = Files.readString(resolveRepoPath(".github/workflows/ci.yml"), StandardCharsets.UTF_8);
+        assertThat(ciWorkflow)
+            .contains("workflow_dispatch:")
+            .contains("contents: read")
+            .contains("security-hygiene:")
+            .contains("backend-verify:")
+            .contains("frontend-verify:")
+            .contains("gitleaks/gitleaks-action@v2")
+            .contains("grep -A1 -E '^\\s*dev-caller-fallback:\\s*$' backend/src/main/resources/application.yml | grep -Eq '^\\s*enabled:\\s*false\\s*$'")
+            .doesNotContain("grep -Eq 'enabled:\\s*false' backend/src/main/resources/application.yml")
+            .contains("./mvnw -B verify")
+            .contains("NEXT_PUBLIC_DEMO_ACCOUNTS: 'false'");
+
+        String applicationYml = Files.readString(
+            resolveRepoPath("backend/src/main/resources/application.yml"),
+            StandardCharsets.UTF_8
+        );
+        assertThat(applicationYml).containsPattern(
+            Pattern.compile("(?m)^\\s*dev-caller-fallback:\\s*\\r?\\n\\s*enabled:\\s*false\\s*$")
+        );
+
+        String nextConfig = Files.readString(resolveRepoPath("frontend/next.config.mjs"), StandardCharsets.UTF_8);
+        assertThat(nextConfig)
+            .contains("X-Frame-Options")
+            .contains("X-Content-Type-Options")
+            .contains("Referrer-Policy")
+            .contains("Permissions-Policy");
 
         List<String> backendDockerignore = Files.readAllLines(
             resolveRepoPath("backend/.dockerignore"),

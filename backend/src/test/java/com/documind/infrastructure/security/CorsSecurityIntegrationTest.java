@@ -18,6 +18,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hamcrest.Matchers.containsString;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -125,5 +126,26 @@ class CorsSecurityIntegrationTest extends AbstractIntegrationTest {
             null,
             null
         )).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void owaspHeadersAreAppliedAndCspAdaptsToApiInlineDocumentAndDevSwaggerRoutes() throws Exception {
+        mockMvc.perform(get("/actuator/health").secure(true))
+            .andExpect(status().isOk())
+            .andExpect(header().string("X-Content-Type-Options", "nosniff"))
+            .andExpect(header().string("X-Frame-Options", "DENY"))
+            .andExpect(header().string("Referrer-Policy", "no-referrer"))
+            .andExpect(header().string("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()"))
+            .andExpect(header().string("Strict-Transport-Security", "max-age=31536000 ; includeSubDomains"))
+            .andExpect(header().string("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"));
+
+        mockMvc.perform(get("/api/v1/documents/11111111-1111-1111-1111-111111111111/content"))
+            .andExpect(status().isForbidden())
+            .andExpect(header().string("Referrer-Policy", "no-referrer"))
+            .andExpect(header().string("Content-Security-Policy", containsString("object-src 'self'")));
+
+        mockMvc.perform(get("/v3/api-docs"))
+            .andExpect(status().isOk())
+            .andExpect(header().string("Content-Security-Policy", containsString("script-src 'self' 'unsafe-inline'")));
     }
 }
