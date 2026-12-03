@@ -34,7 +34,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-    properties = "documind.security.jwt.secret=prod-isolated-test-jwt-hmac-secret-key-2026-strong-32b"
+    properties = {
+        "DOCUMIND_ENV_FILE=.env.test-isolated",
+        "documind.security.jwt.secret=prod-isolated-test-jwt-hmac-secret-key-2026-strong-32b",
+        "documind.security.cors.allowed-origins=https://app.documind.ai",
+        "documind.storage.access-key=prod_test_minio_user",
+        "documind.storage.secret-key=prod_test_minio_strong_secret_2026",
+        "documind.storage.enforce-private-bucket=false"
+    }
 )
 @ActiveProfiles("prod")
 @Import(ProdProfileFlywayIsolationIntegrationTest.IsolatedProdPostgresConfig.class)
@@ -61,6 +68,10 @@ class ProdProfileFlywayIsolationIntegrationTest {
         assertThat(environment.getProperty("spring.flyway.baseline-on-migrate", Boolean.class)).isFalse();
         assertThat(environment.getProperty("spring.jpa.hibernate.ddl-auto")).isEqualTo("validate");
         assertThat(environment.getProperty("spring.data.redis.repositories.enabled", Boolean.class)).isFalse();
+        assertThat(environment.getProperty("server.error.include-stacktrace")).isEqualTo("never");
+        assertThat(environment.getProperty("server.error.include-message")).isEqualTo("never");
+        assertThat(environment.getProperty("server.error.include-binding-errors")).isEqualTo("never");
+        assertThat(environment.getProperty("server.error.include-exception", Boolean.class)).isFalse();
 
         assertThat(applicationContext.getBeansOfType(DevFallbackCallerContextResolver.class)).isEmpty();
         assertThat(callerContextResolver).isInstanceOf(ProdCallerContextResolver.class);
@@ -76,9 +87,27 @@ class ProdProfileFlywayIsolationIntegrationTest {
             ProblemDetail.class
         );
         assertThat(unauthenticatedResponse.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(unauthenticatedResponse.getHeaders().getFirst("X-Content-Type-Options")).isEqualTo("nosniff");
+        assertThat(unauthenticatedResponse.getHeaders().getFirst("X-Frame-Options")).isEqualTo("DENY");
+        assertThat(unauthenticatedResponse.getHeaders().getFirst("Referrer-Policy")).isEqualTo("no-referrer");
+        assertThat(unauthenticatedResponse.getHeaders().getFirst("Permissions-Policy"))
+            .isEqualTo("camera=(), microphone=(), geolocation=(), payment=()");
+        assertThat(unauthenticatedResponse.getHeaders().getFirst("Content-Security-Policy"))
+            .isEqualTo("default-src 'none'; frame-ancestors 'none'; base-uri 'none'");
         ProblemDetail authProblem = Objects.requireNonNull(unauthenticatedResponse.getBody());
         assertThat(authProblem.getStatus()).isEqualTo(401);
         assertThat(authProblem.getProperties()).containsEntry("errorCode", "AUTHENTICATION_REQUIRED");
+
+        ResponseEntity<String> swaggerUiResponse = restTemplate.getForEntity("/swagger-ui/index.html", String.class);
+        assertThat(swaggerUiResponse.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(swaggerUiResponse.getBody()).doesNotContain("Exception", "java.", "org.springframework");
+
+        ResponseEntity<String> openApiResponse = restTemplate.getForEntity("/v3/api-docs", String.class);
+        assertThat(openApiResponse.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+
+        ResponseEntity<String> errorEndpointResponse = restTemplate.getForEntity("/error", String.class);
+        assertThat(errorEndpointResponse.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(errorEndpointResponse.getBody()).doesNotContain("trace", "Exception", "org.springframework");
 
         List<String> prodVersions = jdbcTemplate.queryForList(
             "SELECT version FROM flyway_schema_history WHERE success = true AND version IS NOT NULL AND version <> '0' ORDER BY installed_rank",
