@@ -113,6 +113,7 @@ import static org.assertj.core.api.Assertions.assertThat;
         "DOCUMIND_ENV_FILE=.env.test-isolated",
         "spring.main.allow-bean-definition-overriding=true",
         "documind.ingestion.worker.enabled=false",
+        "documind.housekeeping.enabled=false",
         "documind.security.dev-caller-fallback.enabled=false",
         "documind.ai.gemini.api-key=test-gemini-fallback-key",
         "documind.rate-limit.chat.viewer-limit=500",
@@ -465,6 +466,9 @@ class Week2SseConcurrencyAndResilienceIntegrationTest {
                 spec.userId(),
                 spec.departmentId()
             )).as("Audit attribution for %s", spec.actorEmail()).isEqualTo(wavesPerPersona);
+        }
+        if (auditLogService != null) {
+            auditLogService.awaitPendingWrites(Duration.ofSeconds(5));
         }
         assertThat(hikari.getHikariPoolMXBean().getActiveConnections()).isZero();
     }
@@ -1013,6 +1017,9 @@ class Week2SseConcurrencyAndResilienceIntegrationTest {
         awaitAuditCount(200, null, 12, Duration.ofSeconds(10));
         awaitAuditCount(499, null, 2, Duration.ofSeconds(10));
         awaitAuditCount(502, null, 2, Duration.ofSeconds(10));
+        if (auditLogService != null) {
+            auditLogService.awaitPendingWrites(Duration.ofSeconds(5));
+        }
 
         assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM chat_messages", Integer.class)).isEqualTo(24);
         assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM chat_sessions", Integer.class)).isEqualTo(12);
