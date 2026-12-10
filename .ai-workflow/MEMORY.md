@@ -67,6 +67,7 @@
 
 - **Merge-base + uncommitted + untracked diff**: Steps 2 and 4 do not commit; always collect review scope via `node .ai-workflow/scripts/verify.cjs diff` + `git diff <BASE_SHA>` + direct reads of `??` untracked files (three-dot `main...HEAD` misses uncommitted work).
 - **Windows Maven Wrapper & file locks**: Global `mvn` is absent on Windows; always run `.\mvnw.cmd` inside `backend/` (or `node .ai-workflow/scripts/verify.cjs check --verify`) and close all `InputStream`/`PDDocument`/temp files in `try-with-resources`/`finally`.
+- **Abort AWS SDK v2 S3 streams on early failure**: Always call `s3Stream.abort()` strictly before `close()` on client disconnect, mid-stream read errors, or size-limit cutoffs (keep normal EOF as `close()` only to reuse Apache HTTP connections) (`DocumentService.java`, `CompositeDocumentExtractor.java`).
 - **Real Testcontainers only**: Never mock `VectorStore`, `JdbcTemplate`, `StringRedisTemplate`, `S3Client`, or Bucket4j `ProxyManager` in integration tests; reuse singleton `AbstractIntegrationTest` containers and keep JaCoCo `>= 75%`.
 - **Headed Playwright E2E**: Always run Playwright E2E with `--headed` (`headless: false`) so browser execution stays visible on screen.
 - **Jira lifecycle on `jira-cwb`**: Project `DA` lives on `nguyentien191004.atlassian.net` via MCP `jira-cwb` (`To Do` -> `In Progress` in Step 1, `Verify / Test` in Step 3/5, `Done` in Step 6 only when `SAFE TO COMMIT`).
