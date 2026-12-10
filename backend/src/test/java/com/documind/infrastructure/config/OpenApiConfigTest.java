@@ -104,7 +104,16 @@ class OpenApiConfigTest {
 
         Operation contentOp = openApi.getPaths().get("/api/v1/documents/{id}/content").getGet();
         assertThat(contentOp.getSecurity()).isEmpty();
-        assertThat(contentOp.getResponses()).containsKeys("200", "206", "400", "401", "403", "404", "502", "503");
+        assertThat(contentOp.getResponses()).containsKeys("200", "206", "400", "403", "404", "416", "502", "503");
+        assertThat(contentOp.getResponses()).doesNotContainKey("401");
+        assertProblemErrorCode(contentOp, "403", "DOCUMENT_ACCESS_DENIED");
+        assertProblemErrorCode(contentOp, "404", "RESOURCE_NOT_FOUND");
+        assertProblemErrorCode(contentOp, "502", "STORAGE_UNAVAILABLE");
+        assertProblemErrorCode(contentOp, "503", "AUTH_STATE_STORE_UNAVAILABLE");
+        ApiResponse range416 = contentOp.getResponses().get("416");
+        assertThat(range416.getContent()).isNull();
+        assertThat(range416.getHeaders()).containsKey("Content-Range");
+        assertThat(range416.getHeaders().get("Content-Range").getSchema().getExample()).isEqualTo("bytes */1024");
         var content200 = contentOp.getResponses().get("200").getContent();
         var content206 = contentOp.getResponses().get("206").getContent();
         assertThat(content200).isNotNull().containsKey("application/octet-stream");
@@ -129,10 +138,12 @@ class OpenApiConfigTest {
         assertProblemErrorCode(loginOp, "503", "RATE_LIMIT_STORE_UNAVAILABLE");
 
         Operation refreshOp = openApi.getPaths().get("/api/v1/auth/refresh").getPost();
-        assertThat(refreshOp.getResponses()).containsKeys("400", "401", "503");
-        assertThat(refreshOp.getResponses()).doesNotContainKeys("403", "429");
+        assertThat(refreshOp.getResponses()).containsKeys("400", "401", "429", "503");
+        assertThat(refreshOp.getResponses()).doesNotContainKey("403");
         assertProblemErrorCode(refreshOp, "401", "INVALID_TOKEN");
+        assertProblemErrorCode(refreshOp, "429", "RATE_LIMIT_EXCEEDED");
         assertProblemErrorCode(refreshOp, "503", "AUTH_STATE_STORE_UNAVAILABLE");
+        assertThat(refreshOp.getResponses().get("503").getDescription()).contains("RATE_LIMIT_STORE_UNAVAILABLE");
     }
 
     private static void assertProblemErrorCode(Operation operation, String statusCode, String expectedErrorCode) {

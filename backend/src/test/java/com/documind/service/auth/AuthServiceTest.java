@@ -523,6 +523,23 @@ class AuthServiceTest {
             "10.0.0.2"
         );
         assertThat(jwtService.parseAndValidateAccessToken(rotatedRes.accessToken()).sessionId()).isEqualTo(loginSid);
+
+        InOrder refreshOrder = inOrder(rateLimitService, refreshTokenRepository);
+        refreshOrder.verify(rateLimitService).consumeRefreshAttempt("10.0.0.2", "/api/v1/auth/refresh");
+        refreshOrder.verify(refreshTokenRepository).findByTokenHash(persisted.getTokenHash());
+
+        // 3. Refresh rate-limit rejection fires BEFORE refreshTokenRepository or userRepository lookup
+        org.mockito.Mockito.clearInvocations(refreshTokenRepository, userRepository);
+        org.mockito.Mockito.doThrow(new RateLimitExceededException(25L, "Too many token refresh attempts"))
+            .when(rateLimitService)
+            .consumeRefreshAttempt("10.0.0.9", "/api/v1/auth/refresh");
+
+        assertThatThrownBy(() -> rateLimitedAuthService.refresh(
+            new RefreshTokenRequest("some-flood-token"),
+            "Agent",
+            "10.0.0.9"
+        )).isInstanceOf(RateLimitExceededException.class);
+        verifyNoInteractions(refreshTokenRepository, userRepository);
     }
 
     @Test

@@ -83,7 +83,9 @@ class OpenApiContractIntegrationTest extends AbstractIntegrationTest {
         assertThat(refreshOp.path("security").isArray()).isTrue();
         assertThat(refreshOp.path("security").size()).isZero();
         assertThat(refreshOp.path("responses").has("403")).isFalse();
-        assertThat(refreshOp.path("responses").has("429")).isFalse();
+        assertThat(refreshOp.path("responses").has("429")).isTrue();
+        assertThat(refreshOp.at("/responses/429/content/application~1problem+json/example/errorCode").asText())
+            .isEqualTo("RATE_LIMIT_EXCEEDED");
 
         JsonNode streamOp = paths.path("/api/v1/chat/stream").path("post");
         String sseExampleText = streamOp.at("/responses/200/content/text~1event-stream/example").asText();
@@ -105,6 +107,13 @@ class OpenApiContractIntegrationTest extends AbstractIntegrationTest {
         assertThat(streamOp.path("responses").has("503")).isTrue();
 
         JsonNode contentOp = paths.path("/api/v1/documents/{id}/content").path("get");
+        assertThat(contentOp.path("responses").has("401")).isFalse();
+        assertThat(contentOp.path("responses").has("416")).isTrue();
+        assertThat(contentOp.path("responses").path("416").has("content")).isFalse();
+        assertThat(contentOp.at("/responses/416/headers/Content-Range/schema/example").asText())
+            .isEqualTo("bytes */1024");
+        assertThat(contentOp.at("/responses/403/content/application~1problem+json/example/errorCode").asText())
+            .isEqualTo("DOCUMENT_ACCESS_DENIED");
         assertThat(contentOp.at("/responses/200/content/application~1octet-stream/schema/format").asText())
             .isEqualTo("binary");
         assertThat(contentOp.at("/responses/206/content/application~1octet-stream/schema/format").asText())

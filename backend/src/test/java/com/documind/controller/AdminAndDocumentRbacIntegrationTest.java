@@ -195,6 +195,31 @@ class AdminAndDocumentRbacIntegrationTest {
         );
         assertThat(deptPage.items()).extracting(AdminDepartmentResponse::code).containsExactly("FIN");
 
+        // Accent-insensitive Vietnamese search, code search, and wildcard escaping against PostgreSQL 16
+        for (Map.Entry<String, List<String>> searchCase : List.of(
+            Map.entry("nhan+su", List.of("HR")),
+            Map.entry("cong+nghe", List.of("IT")),
+            Map.entry("tai+chinh", List.of("FIN")),
+            Map.entry("hr", List.of("HR")),
+            Map.entry("%25", List.<String>of())
+        )) {
+            HttpResponse<String> searchResp = sendJson(
+                "GET",
+                "/api/v1/admin/departments?q=" + searchCase.getKey() + "&page=0&size=10",
+                null,
+                adminSession.accessToken()
+            );
+            assertThat(searchResp.statusCode()).isEqualTo(200);
+            PageResponse<AdminDepartmentResponse> matched = objectMapper.readValue(
+                searchResp.body(),
+                new TypeReference<>() {}
+            );
+            assertThat(matched.items())
+                .as("Department search query '%s'", searchCase.getKey())
+                .extracting(AdminDepartmentResponse::code)
+                .containsExactlyElementsOf(searchCase.getValue());
+        }
+
         HttpResponse<String> patchFinResp = sendJson(
             "PATCH",
             "/api/v1/admin/departments/" + finDept.id(),
