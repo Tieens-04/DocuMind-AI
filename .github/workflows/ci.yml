@@ -92,6 +92,9 @@ jobs:
         working-directory: frontend
         run: npm ci
 
+      - name: Demo & Seed Script Tests
+        run: node --test scripts/demo-scripts.test.mjs
+
       - name: Lint
         working-directory: frontend
         run: npm run lint
