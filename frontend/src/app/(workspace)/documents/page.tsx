@@ -429,9 +429,36 @@ export default function DocumentsPage() {
 
   const handlePreview = useCallback(async (doc: DocumentResponse) => {
     previewAbortRef.current?.abort();
+    const previewWindow = window.open('', '_blank');
+    if (!previewWindow) {
+      toast.error('Trình duyệt đã chặn cửa sổ xem trước. Vui lòng cho phép pop-up và thử lại.');
+      return;
+    }
+    try {
+      previewWindow.opener = null;
+    } catch {
+      // Best-effort opener severing if the browser exposes a non-writable opener proxy
+    }
+
     const controller = new AbortController();
     previewAbortRef.current = controller;
     setPreviewingId(doc.id);
+
+    let navigated = false;
+    let windowClosed = false;
+    const closePreviewWindow = () => {
+      if (navigated || windowClosed || previewWindow.closed) {
+        return;
+      }
+      windowClosed = true;
+      try {
+        previewWindow.close();
+      } catch {
+        // Ignore teardown errors if the blank tab was already closed
+      }
+    };
+    controller.signal.addEventListener('abort', closePreviewWindow, { once: true });
+
     try {
       const res = await getDocumentPreviewUrl(doc.id, undefined, controller.signal);
       if (controller.signal.aborted) {
@@ -442,9 +469,9 @@ export default function DocumentsPage() {
         toast.error('Liên kết xem trước không hợp lệ.');
         return;
       }
-      const opened = window.open(safeUrl, '_blank', 'noopener,noreferrer');
-      if (!opened) {
-        toast.error('Trình duyệt đã chặn cửa sổ xem trước. Vui lòng cho phép pop-up và thử lại.');
+      if (!previewWindow.closed) {
+        previewWindow.location.replace(safeUrl);
+        navigated = true;
       }
     } catch (error) {
       if (controller.signal.aborted || !hasStoredSession()) {
@@ -452,6 +479,8 @@ export default function DocumentsPage() {
       }
       toast.error(formatDocumentErrorMessage(error));
     } finally {
+      controller.signal.removeEventListener('abort', closePreviewWindow);
+      closePreviewWindow();
       if (previewAbortRef.current === controller) {
         previewAbortRef.current = null;
       }
