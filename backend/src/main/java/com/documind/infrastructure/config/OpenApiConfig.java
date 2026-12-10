@@ -10,6 +10,7 @@ import io.swagger.v3.oas.models.Components;
 import io.swagger.v3.oas.models.OpenAPI;
 import io.swagger.v3.oas.models.Operation;
 import io.swagger.v3.oas.models.PathItem;
+import io.swagger.v3.oas.models.headers.Header;
 import io.swagger.v3.oas.models.info.Contact;
 import io.swagger.v3.oas.models.info.Info;
 import io.swagger.v3.oas.models.media.BinarySchema;
@@ -234,8 +235,62 @@ public class OpenApiConfig {
                 "Refresh token is invalid",
                 path
             );
-            addProblemIfAbsent(responses, "503", "Authentication revocation store (Redis) is temporarily unavailable",
-                "AUTH_STATE_STORE_UNAVAILABLE", 503, "Authentication revocation store is temporarily unavailable", path);
+            addProblemIfAbsent(responses, "429", "Refresh rate limit exceeded",
+                "RATE_LIMIT_EXCEEDED", 429, "Too many token refresh attempts; retry later", path);
+            addProblemIfAbsent(
+                responses,
+                "503",
+                "Redis authentication revocation or rate-limit store temporarily unavailable (AUTH_STATE_STORE_UNAVAILABLE, RATE_LIMIT_STORE_UNAVAILABLE)",
+                "AUTH_STATE_STORE_UNAVAILABLE",
+                503,
+                "Authentication revocation store is temporarily unavailable",
+                path
+            );
+            return;
+        }
+
+        if ("/api/v1/documents/{id}/content".equals(path)) {
+            addProblemIfAbsent(
+                responses,
+                "403",
+                "Missing, invalid, expired, revoked preview token or insufficient document ACL",
+                "DOCUMENT_ACCESS_DENIED",
+                403,
+                "You do not have permission to access this document",
+                path
+            );
+            addProblemIfAbsent(
+                responses,
+                "404",
+                "Document, version, or requested storage object not found",
+                "RESOURCE_NOT_FOUND",
+                404,
+                "Document not found",
+                path
+            );
+            responses.putIfAbsent("416", new ApiResponse()
+                .description("Requested byte range is outside the document bounds")
+                .addHeaderObject("Content-Range", new Header()
+                    .description("Unsatisfiable range total document size (e.g., bytes */1024)")
+                    .schema(new StringSchema().example("bytes */1024"))));
+            addProblemIfAbsent(
+                responses,
+                "502",
+                "Document storage service (MinIO) temporarily unavailable",
+                "STORAGE_UNAVAILABLE",
+                502,
+                "Document storage service is temporarily unavailable",
+                path
+            );
+            addProblemIfAbsent(
+                responses,
+                "503",
+                "Authentication revocation store (Redis) is temporarily unavailable",
+                "AUTH_STATE_STORE_UNAVAILABLE",
+                503,
+                "Authentication revocation store is temporarily unavailable",
+                path
+            );
             return;
         }
 

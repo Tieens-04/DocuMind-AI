@@ -72,6 +72,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.ByteArrayInputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Method;
@@ -83,11 +84,15 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import jakarta.servlet.ServletOutputStream;
+import jakarta.servlet.WriteListener;
+import jakarta.servlet.http.HttpServletResponse;
 import software.amazon.awssdk.core.ResponseInputStream;
 import software.amazon.awssdk.http.AbortableInputStream;
 import software.amazon.awssdk.services.s3.model.GetObjectResponse;
@@ -1869,5 +1874,101 @@ class DocumentServiceTest {
             .isInstanceOf(RateLimitExceededException.class);
         verify(rateLimitService).consume(RateLimitOperation.UPLOAD, itManager, IT_DEPT_ID, "/api/v1/documents/" + DOC_ID);
         verifyNoInteractions(minioStorageService);
+    }
+
+    @Test
+    void streamDocumentContentAbortsS3StreamOnClientDisconnectAndOnlyClosesOnNormalEof() throws Exception {
+        DepartmentEntity hrDept = department(HR_DEPT_ID, "HR");
+        DocumentEntity doc = document(DOC_ID, hrDept, AccessLevel.PUBLIC, DocumentStatus.COMPLETED);
+        byte[] payload = "PREVIEW-STREAM-DATA-0123456789".getBytes(StandardCharsets.UTF_8);
+        doc.setFileSizeBytes((long) payload.length);
+        when(documentRepository.findById(DOC_ID)).thenReturn(Optional.of(doc));
+
+        DocumentPreviewUrlResponse preview = documentService.getDocumentPreviewUrl(
+            DOC_ID,
+            null,
+            new CallerContext(null, HR_DEPT_ID, Role.STANDARD_EMPLOYEE, "127.0.0.1")
+        );
+        String token = URI.create(preview.previewUrl()).getQuery().substring("token=".length());
+
+        // 1. Normal EOF download closes stream cleanly without calling abort()
+        List<String> eofEvents = new ArrayList<>();
+        ResponseInputStream<GetObjectResponse> okStream = trackingS3Stream(new ByteArrayInputStream(payload), eofEvents, false);
+        when(minioStorageService.openStream(doc.getStorageKey(), null)).thenReturn(okStream);
+
+        MockHttpServletResponse okResp = new MockHttpServletResponse();
+        documentService.streamDocumentContent(DOC_ID, token, null, "127.0.0.1", okResp);
+        assertThat(okResp.getStatus()).isEqualTo(200);
+        assertThat(okResp.getContentAsByteArray()).isEqualTo(payload);
+        assertThat(eofEvents).containsExactly("close");
+
+        // 2. Client disconnect IOException calls abort() strictly BEFORE close() and suppresses nothing to caller
+        List<String> abortEvents = new ArrayList<>();
+        ResponseInputStream<GetObjectResponse> abortStream = trackingS3Stream(new ByteArrayInputStream(payload), abortEvents, false);
+        when(minioStorageService.openStream(doc.getStorageKey(), null)).thenReturn(abortStream);
+
+        HttpServletResponse disconnectingResponse = mock(HttpServletResponse.class);
+        when(disconnectingResponse.getOutputStream()).thenReturn(new ServletOutputStream() {
+            @Override
+            public boolean isReady() {
+                return true;
+            }
+
+            @Override
+            public void setWriteListener(WriteListener writeListener) {
+            }
+
+            @Override
+            public void write(int b) throws IOException {
+                throw new IOException("Client disconnected mid-stream");
+            }
+
+            @Override
+            public void write(byte[] b, int off, int len) throws IOException {
+                throw new IOException("Client disconnected mid-stream");
+            }
+        });
+
+        documentService.streamDocumentContent(DOC_ID, token, null, "127.0.0.1", disconnectingResponse);
+        assertAbortedBeforeClose(abortEvents);
+
+        // 3. Even if abort() itself throws a RuntimeException, close() still runs cleanly
+        List<String> throwingAbortEvents = new ArrayList<>();
+        ResponseInputStream<GetObjectResponse> failingAbortStream = trackingS3Stream(
+            new ByteArrayInputStream(payload),
+            throwingAbortEvents,
+            true
+        );
+        when(minioStorageService.openStream(doc.getStorageKey(), null)).thenReturn(failingAbortStream);
+        documentService.streamDocumentContent(DOC_ID, token, null, "127.0.0.1", disconnectingResponse);
+        assertThat(throwingAbortEvents).containsExactly("abort", "close");
+    }
+
+    private static void assertAbortedBeforeClose(List<String> events) {
+        assertThat(events).startsWith("abort").contains("close");
+        assertThat(events).filteredOn("abort"::equals).hasSize(1);
+    }
+
+    private static ResponseInputStream<GetObjectResponse> trackingS3Stream(
+        InputStream delegate,
+        List<String> events,
+        boolean throwOnAbort
+    ) {
+        InputStream tracked = new FilterInputStream(delegate) {
+            @Override
+            public void close() throws IOException {
+                events.add("close");
+                super.close();
+            }
+        };
+        return new ResponseInputStream<>(
+            GetObjectResponse.builder().contentLength(30L).build(),
+            AbortableInputStream.create(tracked, () -> {
+                events.add("abort");
+                if (throwOnAbort) {
+                    throw new IllegalStateException("Simulated abort failure");
+                }
+            })
+        );
     }
 }

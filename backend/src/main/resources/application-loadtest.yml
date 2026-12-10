@@ -42,3 +42,5 @@ documind:
     login:
       ip-email-limit: ${LOADTEST_RATE_LIMIT_LOGIN_IP_EMAIL:10000}
       ip-limit: ${LOADTEST_RATE_LIMIT_LOGIN_IP:10000}
+    refresh:
+      ip-limit: ${LOADTEST_RATE_LIMIT_REFRESH_IP:10000}

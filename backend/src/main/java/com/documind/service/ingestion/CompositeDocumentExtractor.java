@@ -270,6 +270,13 @@ public class CompositeDocumentExtractor {
         if (s3Stream == null) {
             return;
         }
+        if (primaryFailure != null) {
+            try {
+                s3Stream.abort();
+            } catch (RuntimeException abortEx) {
+                primaryFailure.addSuppressed(abortEx);
+            }
+        }
         try {
             s3Stream.close();
         } catch (IOException ex) {

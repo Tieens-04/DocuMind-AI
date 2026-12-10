@@ -246,9 +246,15 @@ public class AuthService {
      * database transaction, committing emergency session-wide refresh + access JWT revocation on token reuse.
      */
     public AuthTokenResponse refresh(RefreshTokenRequest request, String userAgent, String ipAddress) {
-        String presentedHash = RefreshTokenHasher.sha256Hex(request.refreshToken().trim());
         String safeIp = ClientIpResolver.normalize(ipAddress);
         String safeUserAgent = truncate(userAgent, MAX_USER_AGENT_LENGTH);
+
+        RateLimitService rateLimitService = rateLimitServiceSupplier.get();
+        if (rateLimitService != null) {
+            rateLimitService.consumeRefreshAttempt(safeIp, "/api/v1/auth/refresh");
+        }
+
+        String presentedHash = RefreshTokenHasher.sha256Hex(request.refreshToken().trim());
 
         RefreshTokenEntity candidate = refreshTokenRepositorySupplier.get()
             .findByTokenHash(presentedHash)

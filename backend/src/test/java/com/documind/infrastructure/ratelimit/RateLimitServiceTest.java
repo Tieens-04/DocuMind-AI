@@ -127,6 +127,7 @@ class RateLimitServiceTest {
         )) {
             disabled.consume(RateLimitOperation.CHAT, CALLER, null, "/api/v1/chat/ask");
             disabled.consumeLoginAttempt("127.0.0.1", "a@b.com", "/api/v1/auth/login");
+            disabled.consumeRefreshAttempt("127.0.0.1", "/api/v1/auth/refresh");
 
             assertThatThrownBy(() -> disabled.consume(RateLimitOperation.CHAT, null, null, "/api/v1/chat/ask"))
                 .isInstanceOf(com.documind.exception.AuthenticationRequiredException.class);
@@ -147,6 +148,9 @@ class RateLimitServiceTest {
             .isEqualTo(RateLimitService.buildLoginIpEmailBucketKey("  ", " "));
         assertThat(RateLimitService.buildLoginIpBucketKey(null))
             .isEqualTo(RateLimitService.buildLoginIpBucketKey("   "));
+        assertThat(RateLimitService.buildRefreshIpBucketKey(null))
+            .startsWith(RateLimitService.KEY_PREFIX + "refresh:ip:")
+            .isEqualTo(RateLimitService.buildRefreshIpBucketKey("   "));
 
         // 1. Missing LettuceConnectionFactory -> RateLimitStoreUnavailableException
         org.springframework.beans.factory.ObjectProvider<org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory> emptyFactoryProvider =

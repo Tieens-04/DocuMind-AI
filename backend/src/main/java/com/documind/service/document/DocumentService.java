@@ -529,28 +529,33 @@ public class DocumentService {
 
         String s3Range = (byteRange != null) ? "bytes=" + byteRange.start() + "-" + byteRange.end() : null;
         try (ResponseInputStream<GetObjectResponse> s3Stream = minioStorageService.openStream(document.getStorageKey(), s3Range)) {
-            GetObjectResponse s3Meta = s3Stream.response();
-            response.setStatus(byteRange != null ? HttpStatus.PARTIAL_CONTENT.value() : HttpStatus.OK.value());
-            response.setContentType(document.getMimeType());
-            response.setHeader(
-                HttpHeaders.CONTENT_DISPOSITION,
-                MinioStorageService.buildInlineContentDisposition(document.getOriginalName())
-            );
-            response.setHeader(HttpHeaders.ACCEPT_RANGES, "bytes");
-            response.setHeader(HttpHeaders.CACHE_CONTROL, "private, no-store, max-age=0");
-            response.setHeader("X-Content-Type-Options", "nosniff");
-            if (byteRange != null) {
-                long resolvedTotal = totalSize > 0L ? totalSize : (byteRange.end() + 1L);
+            try {
+                GetObjectResponse s3Meta = s3Stream.response();
+                response.setStatus(byteRange != null ? HttpStatus.PARTIAL_CONTENT.value() : HttpStatus.OK.value());
+                response.setContentType(document.getMimeType());
                 response.setHeader(
-                    HttpHeaders.CONTENT_RANGE,
-                    "bytes " + byteRange.start() + "-" + byteRange.end() + "/" + resolvedTotal
+                    HttpHeaders.CONTENT_DISPOSITION,
+                    MinioStorageService.buildInlineContentDisposition(document.getOriginalName())
                 );
+                response.setHeader(HttpHeaders.ACCEPT_RANGES, "bytes");
+                response.setHeader(HttpHeaders.CACHE_CONTROL, "private, no-store, max-age=0");
+                response.setHeader("X-Content-Type-Options", "nosniff");
+                if (byteRange != null) {
+                    long resolvedTotal = totalSize > 0L ? totalSize : (byteRange.end() + 1L);
+                    response.setHeader(
+                        HttpHeaders.CONTENT_RANGE,
+                        "bytes " + byteRange.start() + "-" + byteRange.end() + "/" + resolvedTotal
+                    );
+                }
+                Long contentLength = s3Meta != null ? s3Meta.contentLength() : null;
+                if (contentLength != null && contentLength >= 0L) {
+                    response.setContentLengthLong(contentLength);
+                }
+                s3Stream.transferTo(response.getOutputStream());
+            } catch (IOException | RuntimeException | Error ex) {
+                abortS3StreamQuietly(s3Stream, ex);
+                throw ex;
             }
-            Long contentLength = s3Meta != null ? s3Meta.contentLength() : null;
-            if (contentLength != null && contentLength >= 0L) {
-                response.setContentLengthLong(contentLength);
-            }
-            s3Stream.transferTo(response.getOutputStream());
         } catch (DocumentStorageException ex) {
             if (hasNoSuchKeyCause(ex)) {
                 throw new DocumentNotFoundException(documentId);
@@ -558,6 +563,14 @@ public class DocumentService {
             throw ex;
         } catch (IOException clientAbort) {
             log.debug("Client closed stream while downloading preview for document {}: {}", documentId, clientAbort.getMessage());
+        }
+    }
+
+    private static void abortS3StreamQuietly(ResponseInputStream<GetObjectResponse> s3Stream, Throwable primaryFailure) {
+        try {
+            s3Stream.abort();
+        } catch (RuntimeException abortEx) {
+            primaryFailure.addSuppressed(abortEx);
         }
     }
 

@@ -28,6 +28,8 @@ class RateLimitPropertiesTest {
         assertThat(defaults.login().period()).isEqualTo(Duration.ofMinutes(1));
         assertThat(defaults.login().ipEmailLimit()).isEqualTo(10);
         assertThat(defaults.login().ipLimit()).isEqualTo(60);
+        assertThat(defaults.refresh().period()).isEqualTo(Duration.ofMinutes(1));
+        assertThat(defaults.refresh().ipLimit()).isEqualTo(60);
         assertThatThrownBy(() -> defaults.limitFor(RateLimitOperation.UPLOAD, Role.STANDARD_EMPLOYEE))
             .isInstanceOf(DocumentAccessDeniedException.class);
     }
@@ -53,15 +55,29 @@ class RateLimitPropertiesTest {
         assertThatThrownBy(() -> new RateLimitProperties.LoginLimits(Duration.ofMinutes(1), 0, 60))
             .isInstanceOf(IllegalArgumentException.class);
 
-        RateLimitProperties withNulls = new RateLimitProperties(true, null, null, null, null);
+        assertThatThrownBy(() -> new RateLimitProperties.RefreshLimits(Duration.ofMillis(50), 60))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RateLimitProperties.RefreshLimits(Duration.ofDays(2), 60))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RateLimitProperties.RefreshLimits(Duration.ofMinutes(1), 0))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RateLimitProperties.RefreshLimits(Duration.ofMinutes(1), 100_001))
+            .isInstanceOf(IllegalArgumentException.class);
+
+        RateLimitProperties withNulls5 = new RateLimitProperties(true, null, null, null, null);
+        assertThat(withNulls5.refresh()).isEqualTo(RateLimitProperties.RefreshLimits.defaults());
+
+        RateLimitProperties withNulls = new RateLimitProperties(true, null, null, null, null, null);
         assertThat(withNulls.expirationBuffer()).isEqualTo(Duration.ofSeconds(10));
         assertThat(withNulls.chat()).isEqualTo(RateLimitProperties.ChatLimits.defaults());
         assertThat(withNulls.upload()).isEqualTo(RateLimitProperties.UploadLimits.defaults());
         assertThat(withNulls.login()).isEqualTo(RateLimitProperties.LoginLimits.defaults());
+        assertThat(withNulls.refresh()).isEqualTo(RateLimitProperties.RefreshLimits.defaults());
 
         assertThat(new RateLimitProperties.ChatLimits(null, 1, 2, 3).period()).isEqualTo(Duration.ofMinutes(1));
         assertThat(new RateLimitProperties.UploadLimits(null, 1, 2).period()).isEqualTo(Duration.ofMinutes(1));
         assertThat(new RateLimitProperties.LoginLimits(null, 1, 2).period()).isEqualTo(Duration.ofMinutes(1));
+        assertThat(new RateLimitProperties.RefreshLimits(null, 5).period()).isEqualTo(Duration.ofMinutes(1));
 
         assertThatThrownBy(() -> new RateLimitProperties(true, Duration.ofHours(2), null, null))
             .isInstanceOf(IllegalArgumentException.class);
