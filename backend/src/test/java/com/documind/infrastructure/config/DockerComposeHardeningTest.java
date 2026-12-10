@@ -16,8 +16,6 @@ class DockerComposeHardeningTest {
 
     private static final Pattern DIGEST_PINNED_CHAINGUARD =
         Pattern.compile("^\\s*image:\\s*cgr\\.dev/chainguard/[\\w-]+(?::[\\w.-]+)?@sha256:[0-9a-f]{64}\\s*$");
-    private static final Pattern MINIO_INIT_HEADER =
-        Pattern.compile("(?m)^  minio-init:\\r?\\n");
     private static final Pattern NEXT_TOP_LEVEL_OR_SERVICE =
         Pattern.compile("\\r?\\n(?:volumes:|  [a-z0-9-]+:)");
 
@@ -37,15 +35,7 @@ class DockerComposeHardeningTest {
     @Test
     void minioInitPassesCredentialsViaEnvironmentNotInlineShellExpansion() throws IOException {
         String compose = Files.readString(resolveRepoPath("docker-compose.yml"), StandardCharsets.UTF_8);
-        Matcher headerMatcher = MINIO_INIT_HEADER.matcher(compose);
-        assertThat(headerMatcher.find()).isTrue();
-
-        int minioInitIndex = headerMatcher.start();
-        String afterHeader = compose.substring(headerMatcher.end());
-        Matcher boundary = NEXT_TOP_LEVEL_OR_SERVICE.matcher(afterHeader);
-        String minioInitSection = boundary.find()
-            ? compose.substring(minioInitIndex, headerMatcher.end() + boundary.start())
-            : compose.substring(minioInitIndex);
+        String minioInitSection = extractServiceSection(compose, "minio-init");
 
         assertThat(minioInitSection)
             .contains("MINIO_ROOT_USER: ${MINIO_ROOT_USER:-documind_minio}")
@@ -62,6 +52,66 @@ class DockerComposeHardeningTest {
             .doesNotContain("${MINIO_ROOT_USER")
             .doesNotContain("${MINIO_ROOT_PASSWORD")
             .doesNotContain("${MINIO_BUCKET");
+    }
+
+    @Test
+    void redisPassesPasswordViaEnvironmentWithConditionalRequirepassAndAuthHealthcheck() throws IOException {
+        String compose = Files.readString(resolveRepoPath("docker-compose.yml"), StandardCharsets.UTF_8);
+        String redisSection = extractServiceSection(compose, "redis");
+
+        assertThat(redisSection).contains("REDIS_PASSWORD: ${REDIS_PASSWORD:-}");
+
+        int entrypointIndex = redisSection.indexOf("entrypoint:");
+        int healthcheckIndex = redisSection.indexOf("healthcheck:");
+        assertThat(entrypointIndex).isGreaterThan(0);
+        assertThat(healthcheckIndex).isGreaterThan(entrypointIndex);
+
+        String entrypointSection = redisSection.substring(entrypointIndex, healthcheckIndex);
+        String healthcheckSection = redisSection.substring(healthcheckIndex);
+
+        assertThat(entrypointSection)
+            .contains("exec docker-entrypoint.sh redis-server")
+            .contains("--appendonly yes")
+            .contains("--maxmemory 192mb")
+            .contains("--maxmemory-policy noeviction")
+            .contains("[ -n \"$$REDIS_PASSWORD\" ]")
+            .contains("--requirepass \"$$REDIS_PASSWORD\"")
+            .doesNotContain("${REDIS_PASSWORD");
+
+        assertThat(healthcheckSection)
+            .contains("CMD-SHELL")
+            .contains("REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping")
+            .contains("redis-cli ping")
+            .contains("grep -q PONG")
+            .doesNotContain("${REDIS_PASSWORD");
+    }
+
+    @Test
+    void backendComposeAndDockerfileForwardAndUnsetOptionalPerfAndPublicBaseUrlVars() throws IOException {
+        String compose = Files.readString(resolveRepoPath("docker-compose.yml"), StandardCharsets.UTF_8);
+        String backendSection = extractServiceSection(compose, "backend");
+
+        assertThat(backendSection)
+            .contains("HIKARI_MAX_POOL_SIZE: ${HIKARI_MAX_POOL_SIZE:-}")
+            .contains("HIKARI_MIN_IDLE: ${HIKARI_MIN_IDLE:-}")
+            .contains("HIKARI_CONNECTION_TIMEOUT_MS: ${HIKARI_CONNECTION_TIMEOUT_MS:-}")
+            .contains("INGESTION_MAX_CONCURRENT_DOCS: ${INGESTION_MAX_CONCURRENT_DOCS:-}")
+            .contains("INGESTION_MAX_CONCURRENT_BATCHES: ${INGESTION_MAX_CONCURRENT_BATCHES:-}")
+            .contains("PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}")
+            .doesNotContain("PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://");
+
+        String backendDockerfile = Files.readString(resolveRepoPath("backend/Dockerfile"), StandardCharsets.UTF_8);
+        for (String optionalVar : List.of(
+            "JWT_SECRET",
+            "HIKARI_MAX_POOL_SIZE",
+            "HIKARI_MIN_IDLE",
+            "HIKARI_CONNECTION_TIMEOUT_MS",
+            "INGESTION_MAX_CONCURRENT_DOCS",
+            "INGESTION_MAX_CONCURRENT_BATCHES"
+        )) {
+            assertThat(backendDockerfile)
+                .contains("[ -z \\\"${" + optionalVar + ":-}\\\" ] && unset " + optionalVar + ";");
+        }
     }
 
     @Test
@@ -105,6 +155,7 @@ class DockerComposeHardeningTest {
             .contains("grep -A1 -E '^\\s*dev-caller-fallback:\\s*$' backend/src/main/resources/application.yml | grep -Eq '^\\s*enabled:\\s*false\\s*$'")
             .doesNotContain("grep -Eq 'enabled:\\s*false' backend/src/main/resources/application.yml")
             .contains("./mvnw -B verify")
+            .contains("node --test scripts/demo-scripts.test.mjs")
             .contains("NEXT_PUBLIC_DEMO_ACCOUNTS: 'false'");
 
         String applicationYml = Files.readString(
@@ -137,6 +188,19 @@ class DockerComposeHardeningTest {
         );
         assertThat(frontendDockerignore)
             .contains("**/.env", "**/.env.*", "**/*.log", "Dockerfile", ".dockerignore", "out/");
+    }
+
+    private static String extractServiceSection(String compose, String serviceName) {
+        Pattern headerPattern = Pattern.compile("(?m)^  " + Pattern.quote(serviceName) + ":\\r?\\n");
+        Matcher headerMatcher = headerPattern.matcher(compose);
+        assertThat(headerMatcher.find()).as("Service section '%s' should exist", serviceName).isTrue();
+
+        int sectionStart = headerMatcher.start();
+        String afterHeader = compose.substring(headerMatcher.end());
+        Matcher boundary = NEXT_TOP_LEVEL_OR_SERVICE.matcher(afterHeader);
+        return boundary.find()
+            ? compose.substring(sectionStart, headerMatcher.end() + boundary.start())
+            : compose.substring(sectionStart);
     }
 
     private static Path resolveRepoPath(String relativeFromRoot) {
