@@ -8,6 +8,9 @@
 .ai-workflow/tasks/*
 !.ai-workflow/tasks/.gitkeep
 .ai-workflow/BOARD.md
+.ai-workflow/audit/runs/*
+!.ai-workflow/audit/runs/.gitkeep
+.ai-workflow/AUDIT_BOARD.md
 .ai-workflow/_archive/
 
 # Backend (Maven / Java)

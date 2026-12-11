@@ -10,4 +10,8 @@ When executing Jira tickets (`DA-*`) or `.ai-workflow` steps:
 2. **STRICT STEP-BY-STEP GATEKEEPING (NO AUTO-CHAINING):** Execute **ONLY ONE** workflow step per user message (`01-plan` OR `02-implement` OR `03-review` OR `04-fix` OR `05-final-review` OR `06-precommit`), print the next-step hand-off box, and **END TURN IMMEDIATELY** so the human can review the gate and switch Antigravity models.
 3. Do **not** invoke `superpowers:brainstorming`, `superpowers:writing-plans`, `superpowers:executing-plans`, or `superpowers:subagent-driven-development` inside `.ai-workflow` runs (use only atomic technical skills like `test-driven-development` and `systematic-debugging` within Steps 2 and 4).
 
+When executing whole-codebase multi-dimension audit & fix runs (`AUDIT-*` or `/ai-audit`):
+1. Activate the `ai-audit` skill (`.agents/skills/ai-audit/SKILL.md`) and follow `.ai-workflow/audit/prompts/00-audit-rules.md` without overriding any invariant in `AGENTS.md`.
+2. Enforce the same **STRICT STEP-BY-STEP GATEKEEPING (NO AUTO-CHAINING)**: execute **ONLY ONE** workflow step per user message (`01-baseline` OR `02-audit` OR `03-triage-plan` OR `04-fix` OR `05-verify` OR `06-deliver`), print the next-step hand-off box, and **END TURN IMMEDIATELY** (and do **not** invoke `superpowers:brainstorming`, `superpowers:writing-plans`, `superpowers:executing-plans`, or `superpowers:subagent-driven-development`).
+
 Do not create competing project-wide rules that contradict `AGENTS.md`. If a narrower rule is needed for a subdirectory, scope it explicitly and document the reason.

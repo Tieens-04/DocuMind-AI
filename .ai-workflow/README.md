@@ -15,6 +15,7 @@ Hệ thống điều phối phát triển phần mềm 6 bước dành riêng ch
 | **Khởi động ticket mới (Bước 1)** | `/ai-workflow DA-19` *(hoặc `Làm task DA-19`)* |
 | **Xem bảng tiến độ toàn dự án (`THE BOARD`)** | `/ai-workflow board` *(hoặc chạy terminal: `node .ai-workflow/scripts/verify.cjs board`)* |
 | **Kiểm tra trạng thái 1 ticket đang làm dở** | `/ai-workflow DA-18` |
+| **Kiểm toán & sửa lỗi toàn codebase (luồng riêng)** | `/ai-audit` *(xem [`.ai-workflow/audit/README.md`](./audit/README.md))* |
 
 Ở cuối mỗi bước, Agent tự động cập nhật `state.md` + `BOARD.md` và in ra **Hộp Chuyển Tiếp** gồm: **Model khuyên chọn**, **mẹo mở New Chat / `/compact`** và **câu lệnh copy-paste** cho bước kế tiếp.
 
@@ -88,7 +89,13 @@ node .ai-workflow/scripts/verify.cjs check --verify --e2e e2e/chat.spec.ts
 # 5. Đồng bộ bảng trạng thái toàn bộ các ticket DA-* (.ai-workflow/BOARD.md):
 node .ai-workflow/scripts/verify.cjs board
 
-# 6. Tự kiểm thử chính công cụ verify.cjs:
+# 6. Quét kiểm kê + Security Baselines + Hygiene toàn repo cho luồng /ai-audit:
+node .ai-workflow/scripts/verify.cjs audit-scan
+
+# 7. Đồng bộ bảng theo dõi các đợt kiểm toán toàn codebase (.ai-workflow/AUDIT_BOARD.md):
+node .ai-workflow/scripts/verify.cjs audit-board
+
+# 8. Tự kiểm thử chính công cụ verify.cjs:
 node --test .ai-workflow/scripts/verify.test.cjs
 ```
 
@@ -119,6 +126,7 @@ DocuMind-AI/
 │   │   └── 00-documind.md                         # Con trỏ tự động nối AGENTS.md + /ai-workflow
 │   └── skills/
 │       ├── ai-workflow/SKILL.md                   # Slash router `Chief of Staff` (`/ai-workflow`)
+│       ├── ai-audit/SKILL.md                      # Slash router kiểm toán toàn repo (`/ai-audit`)
 │       ├── spring-ai-rag-pipeline/SKILL.md        # Chuẩn Ingestion, PgVector, RBAC Filter & SSE
 │       ├── enterprise-rbac-and-cache-testing/     # Chuẩn Testcontainers RBAC, Redis Cache & Bucket4j
 │       ├── rag-kpi-evaluator/SKILL.md             # Chuẩn đo KPI Golden Dataset
@@ -129,6 +137,12 @@ DocuMind-AI/
     ├── README.md                                  # Cẩm nang vận hành v4.0 (tracked in Git)
     ├── MEMORY.md                                  # Bộ nhớ dài hạn chống mục nát (tracked in Git)
     ├── BOARD.md                                   # Bảng 5 trạng thái tự động đồng bộ (gitignored)
+    ├── AUDIT_BOARD.md                             # Bảng 5 trạng thái cho đợt /ai-audit (gitignored)
+    ├── audit/                                     # Luồng kiểm toán đa chiều toàn repo (/ai-audit)
+    │   ├── README.md
+    │   ├── rules/audit-dimensions.md
+    │   ├── prompts/00..06*.md
+    │   └── runs/AUDIT-XX/                         # Hồ sơ từng đợt audit (gitignored)
     ├── scripts/
     │   ├── verify.cjs                             # CLI kiểm chứng 1 lệnh (diff | check | board)
     │   └── verify.test.cjs                        # Unit tests bảo vệ verify.cjs (node:test)
