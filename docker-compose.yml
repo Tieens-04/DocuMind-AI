@@ -37,19 +37,22 @@ services:
     restart: unless-stopped
     ports:
       - "${BIND_HOST:-127.0.0.1}:${REDIS_PORT:-6380}:6379"
-    command:
-      - "redis-server"
-      - "--appendonly"
-      - "yes"
-      - "--maxmemory"
-      - "192mb"
-      - "--maxmemory-policy"
-      - "noeviction"
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    entrypoint:
+      - "/bin/sh"
+      - "-c"
+      - >
+        if [ -n "$$REDIS_PASSWORD" ]; then
+          exec docker-entrypoint.sh redis-server --appendonly yes --maxmemory 192mb --maxmemory-policy noeviction --requirepass "$$REDIS_PASSWORD";
+        else
+          exec docker-entrypoint.sh redis-server --appendonly yes --maxmemory 192mb --maxmemory-policy noeviction;
+        fi
     volumes:
       - documind_redisdata:/data
     mem_limit: 256m
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", 'if [ -n "$$REDIS_PASSWORD" ]; then REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping; else redis-cli ping; fi | grep -q PONG']
       interval: 5s
       timeout: 3s
       retries: 10
@@ -104,6 +107,9 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-documind}
       POSTGRES_USER: ${POSTGRES_USER:-documind}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-documind_secret}
+      HIKARI_MAX_POOL_SIZE: ${HIKARI_MAX_POOL_SIZE:-}
+      HIKARI_MIN_IDLE: ${HIKARI_MIN_IDLE:-}
+      HIKARI_CONNECTION_TIMEOUT_MS: ${HIKARI_CONNECTION_TIMEOUT_MS:-}
       PGVECTOR_HNSW_EF_SEARCH: ${PGVECTOR_HNSW_EF_SEARCH:-40}
       REDIS_HOST: redis
       REDIS_PORT: 6379
@@ -111,7 +117,7 @@ services:
       REDIS_TIMEOUT: ${REDIS_TIMEOUT:-500ms}
       REDIS_CONNECT_TIMEOUT: ${REDIS_CONNECT_TIMEOUT:-1s}
       MINIO_ENDPOINT: http://minio:9000
-      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:${SERVER_PORT:-8081}}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-documind_minio}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-documind_minio_secret}
       MINIO_BUCKET: ${MINIO_BUCKET:-documind-documents}
@@ -119,6 +125,8 @@ services:
       OLLAMA_EMBEDDING_MODEL: ${OLLAMA_EMBEDDING_MODEL:-bge-m3}
       INGESTION_CHUNK_SIZE: ${INGESTION_CHUNK_SIZE:-512}
       INGESTION_CHUNK_OVERLAP: ${INGESTION_CHUNK_OVERLAP:-100}
+      INGESTION_MAX_CONCURRENT_DOCS: ${INGESTION_MAX_CONCURRENT_DOCS:-}
+      INGESTION_MAX_CONCURRENT_BATCHES: ${INGESTION_MAX_CONCURRENT_BATCHES:-}
       RAG_TOP_K: ${RAG_TOP_K:-5}
       RAG_SIMILARITY_THRESHOLD: ${RAG_SIMILARITY_THRESHOLD:-0.58}
       RAG_SSE_TIMEOUT: ${RAG_SSE_TIMEOUT:-120s}

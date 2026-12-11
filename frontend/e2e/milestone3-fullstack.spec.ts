@@ -366,15 +366,20 @@ test.describe.serial('Milestone 3 Full-Stack E2E across Manager, Viewer, and Adm
         const previewResPromise = targetPage.waitForResponse(
           (res) => res.url().includes('/preview-url') && res.request().method() === 'GET',
         );
-        const popupPromise = targetPage.waitForEvent('popup', { timeout: 3000 }).catch(() => null);
+        const popupPromise = targetPage.waitForEvent('popup', { timeout: 5_000 });
         await targetPage.getByRole('button', { name: `Xem trước ${sidFilename}` }).click();
-        const previewRes = await previewResPromise;
+        const [previewRes, popup] = await Promise.all([previewResPromise, popupPromise]);
         expect(previewRes.status()).toBe(200);
-        const popup = await popupPromise;
-        if (popup) {
+        expect(popup).not.toBeNull();
+        const payload = (await previewRes.json()) as { previewUrl: string };
+        try {
+          await expect(popup).toHaveURL(/\/api\/v1\/documents\/[^/]+\/content\?token=/, {
+            timeout: 10_000,
+          });
+        } finally {
           await popup.close().catch(() => {});
         }
-        const payload = (await previewRes.json()) as { previewUrl: string };
+        await expect(targetPage.getByText(/chặn cửa sổ xem trước/i)).toHaveCount(0);
         return payload.previewUrl;
       };
 

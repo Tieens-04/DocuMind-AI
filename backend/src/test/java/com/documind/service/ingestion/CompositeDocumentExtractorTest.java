@@ -35,6 +35,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -431,6 +432,126 @@ class CompositeDocumentExtractorTest {
             .isInstanceOf(DocumentStorageException.class);
 
         assertTempDirIsClean();
+    }
+
+    @Test
+    void extractAbortsMinioStreamOnLimitOrReadFailureAndOnlyClosesOnNormalEof() throws Exception {
+        UUID docId = UUID.randomUUID();
+        UUID deptId = UUID.randomUUID();
+
+        // 1. Normal EOF on text (.md) and binary (.pdf) only calls close(), never abort()
+        String mdKey = "departments/" + deptId + "/" + docId + "/v1/policy.md";
+        List<String> mdEofEvents = new ArrayList<>();
+        when(minioStorageService.openStream(mdKey)).thenReturn(
+            trackingS3Stream(new ByteArrayInputStream("# Chính sách\nNội dung hợp lệ.".getBytes(StandardCharsets.UTF_8)), mdEofEvents, false)
+        );
+        assertThat(compositeExtractor.extract(new DocumentIngestionContext(
+            docId, deptId, mdKey, "policy.md", "md", AccessLevel.PUBLIC, 1
+        ))).isNotEmpty();
+        assertThat(mdEofEvents).containsExactly("close");
+
+        byte[] samplePdf = createVietnameseMultiPagePdf(List.of("Tài liệu nội bộ hợp lệ."));
+        String pdfKey = "departments/" + deptId + "/" + docId + "/v1/policy.pdf";
+        List<String> pdfEofEvents = new ArrayList<>();
+        when(minioStorageService.openStream(pdfKey)).thenReturn(
+            trackingS3Stream(new ByteArrayInputStream(samplePdf), pdfEofEvents, false)
+        );
+        assertThat(compositeExtractor.extract(new DocumentIngestionContext(
+            docId, deptId, pdfKey, "policy.pdf", "pdf", AccessLevel.PUBLIC, 1
+        ))).isNotEmpty();
+        assertThat(pdfEofEvents).containsExactly("close");
+
+        // 2. Binary spool EXTRACTION_LIMIT_EXCEEDED aborts stream BEFORE close() and cleans temp dir
+        IngestionProperties tinySpoolCap = new IngestionProperties(
+            new IngestionProperties.ExtractionProperties(128L, 5_000_000, 0.01d, 104_857_600L, 1_000L),
+            IngestionProperties.ChunkingProperties.defaults()
+        );
+        CompositeDocumentExtractor tinySpoolComposite = new CompositeDocumentExtractor(
+            minioStorageService,
+            tinySpoolCap,
+            new PdfDocumentExtractor(tinySpoolCap),
+            new DocxDocumentExtractor(tinySpoolCap, new PlainTextSectionExtractor(tinySpoolCap)),
+            new MarkdownSectionExtractor(tinySpoolCap),
+            new PlainTextSectionExtractor(tinySpoolCap),
+            tempDir
+        );
+        List<String> limitAbortEvents = new ArrayList<>();
+        when(minioStorageService.openStream(pdfKey)).thenReturn(
+            trackingS3Stream(new ByteArrayInputStream(samplePdf), limitAbortEvents, false)
+        );
+        assertThatThrownBy(() -> tinySpoolComposite.extract(new DocumentIngestionContext(
+            docId, deptId, pdfKey, "policy.pdf", "pdf", AccessLevel.PUBLIC, 1
+        )))
+            .isInstanceOf(DocumentExtractionException.class)
+            .extracting(ex -> ((DocumentExtractionException) ex).errorCode())
+            .isEqualTo(DocumentExtractionErrorCode.EXTRACTION_LIMIT_EXCEEDED);
+        assertAbortedBeforeClose(limitAbortEvents);
+
+        // 3. Mid-stream IOException on binary (.pdf) and text (.md) aborts stream BEFORE close()
+        List<String> binaryFailEvents = new ArrayList<>();
+        when(minioStorageService.openStream(pdfKey)).thenReturn(
+            trackingS3Stream(midStreamFailingInputStream(), binaryFailEvents, false)
+        );
+        assertThatThrownBy(() -> compositeExtractor.extract(new DocumentIngestionContext(
+            docId, deptId, pdfKey, "policy.pdf", "pdf", AccessLevel.PUBLIC, 1
+        ))).isInstanceOf(DocumentStorageException.class);
+        assertAbortedBeforeClose(binaryFailEvents);
+
+        List<String> textFailEvents = new ArrayList<>();
+        when(minioStorageService.openStream(mdKey)).thenReturn(
+            trackingS3Stream(midStreamFailingInputStream(), textFailEvents, true)
+        );
+        assertThatThrownBy(() -> compositeExtractor.extract(new DocumentIngestionContext(
+            docId, deptId, mdKey, "policy.md", "md", AccessLevel.PUBLIC, 1
+        )))
+            .isInstanceOf(DocumentStorageException.class)
+            .satisfies(ex -> assertThat(ex.getSuppressed())
+                .anySatisfy(sup -> assertThat(sup).isInstanceOf(IllegalStateException.class)));
+        assertThat(textFailEvents).containsExactly("abort", "close");
+
+        assertTempDirIsClean();
+    }
+
+    private static void assertAbortedBeforeClose(List<String> events) {
+        assertThat(events).startsWith("abort").contains("close");
+        assertThat(events).filteredOn("abort"::equals).hasSize(1);
+    }
+
+    private static InputStream midStreamFailingInputStream() {
+        return new InputStream() {
+            private int count;
+
+            @Override
+            public int read() throws IOException {
+                if (count++ < 32) {
+                    return '#';
+                }
+                throw new IOException("Simulated MinIO TCP connection reset mid-stream");
+            }
+        };
+    }
+
+    private static ResponseInputStream<GetObjectResponse> trackingS3Stream(
+        InputStream delegate,
+        List<String> events,
+        boolean throwOnAbort
+    ) {
+        InputStream tracked = new FilterInputStream(delegate) {
+            @Override
+            public void close() throws IOException {
+                events.add("close");
+                super.close();
+            }
+        };
+        return new ResponseInputStream<>(
+            GetObjectResponse.builder().build(),
+            AbortableInputStream.create(tracked, () -> {
+                events.add("abort");
+                if (throwOnAbort) {
+                    throw new IllegalStateException("Simulated abort failure");
+                }
+            })
+        );
     }
 
     @Test

@@ -105,7 +105,7 @@ class AuthFailClosedRedisUnavailableIntegrationTest {
     }
 
     @Test
-    void returns503FailClosedFastWhenRedisPausedOrStoppedWhileStillAllowingRefreshWithStaleBearer() {
+    void returns503FailClosedFastWhenRedisPausedOrStoppedAndRecoversRefreshWithStaleBearer() {
         ResponseEntity<AuthTokenResponse> loginResp = restTemplate.postForEntity(
             "/api/v1/auth/login",
             Map.of("email", HR_MANAGER_EMAIL, "password", SEED_DEV_PASSWORD),
@@ -126,8 +126,13 @@ class AuthFailClosedRedisUnavailableIntegrationTest {
         );
         assertThat(healthyMe.getStatusCode()).isEqualTo(HttpStatus.OK);
 
-        // 1. Pause Redis container to prove bounded 500ms Redis command timeout (R-04) + fail-closed 503 (R-07)
+        // 1. Pause Redis container to prove bounded 500ms Redis command timeout (R-04) + fail-closed 503 (R-07 / A01-04)
         String containerId = isolatedRedisContainer.getContainerId();
+        String initialRefreshToken = tokens.refreshToken();
+        HttpHeaders refreshHeaders = new HttpHeaders();
+        refreshHeaders.setBearerAuth(tokens.accessToken());
+        refreshHeaders.setContentType(MediaType.APPLICATION_JSON);
+
         isolatedRedisContainer.getDockerClient().pauseContainerCmd(containerId).exec();
         try {
             ResponseEntity<ProblemDetail> pausedMe = assertTimeoutPreemptively(
@@ -152,25 +157,33 @@ class AuthFailClosedRedisUnavailableIntegrationTest {
             );
             assertFailClosed503(pausedDocs);
 
-            // R-03: /auth/refresh skips JwtAuthenticationFilter so even with a Bearer header it does not depend on Redis
-            String initialRefreshToken = tokens.refreshToken();
-            HttpHeaders refreshHeaders = new HttpHeaders();
-            refreshHeaders.setBearerAuth(tokens.accessToken());
-            refreshHeaders.setContentType(MediaType.APPLICATION_JSON);
-            ResponseEntity<AuthTokenResponse> refreshWhileRedisPaused = assertTimeoutPreemptively(
+            // R-03 + A01-04: /auth/refresh skips JwtAuthenticationFilter (never AUTH_STATE_STORE_UNAVAILABLE)
+            // and fails closed at RateLimitService (503 RATE_LIMIT_STORE_UNAVAILABLE) without rotating DB tokens.
+            ResponseEntity<ProblemDetail> pausedRefresh = assertTimeoutPreemptively(
                 Duration.ofSeconds(8),
                 () -> restTemplate.postForEntity(
                     "/api/v1/auth/refresh",
                     new HttpEntity<>(Map.of("refreshToken", initialRefreshToken), refreshHeaders),
-                    AuthTokenResponse.class
+                    ProblemDetail.class
                 )
             );
-            assertThat(refreshWhileRedisPaused.getStatusCode()).isEqualTo(HttpStatus.OK);
-            AuthTokenResponse refreshed = Objects.requireNonNull(refreshWhileRedisPaused.getBody());
-            bearer.setBearerAuth(refreshed.accessToken());
+            assertFailClosed503(pausedRefresh, "RATE_LIMIT_STORE_UNAVAILABLE");
         } finally {
             isolatedRedisContainer.getDockerClient().unpauseContainerCmd(containerId).exec();
         }
+
+        // After Redis unpauses, RateLimitService recovers cleanly and R-03 allows refresh even with a stale Bearer header.
+        ResponseEntity<AuthTokenResponse> recoveredRefresh = assertTimeoutPreemptively(
+            Duration.ofSeconds(8),
+            () -> restTemplate.postForEntity(
+                "/api/v1/auth/refresh",
+                new HttpEntity<>(Map.of("refreshToken", initialRefreshToken), refreshHeaders),
+                AuthTokenResponse.class
+            )
+        );
+        assertThat(recoveredRefresh.getStatusCode()).isEqualTo(HttpStatus.OK);
+        AuthTokenResponse refreshed = Objects.requireNonNull(recoveredRefresh.getBody());
+        bearer.setBearerAuth(refreshed.accessToken());
 
         // 2. Stop Redis container (connection refused) -> fail-closed 503 on both /me and /logout without mutating DB
         isolatedRedisContainer.stop();
@@ -195,9 +208,13 @@ class AuthFailClosedRedisUnavailableIntegrationTest {
     }
 
     private static void assertFailClosed503(ResponseEntity<ProblemDetail> response) {
+        assertFailClosed503(response, "AUTH_STATE_STORE_UNAVAILABLE");
+    }
+
+    private static void assertFailClosed503(ResponseEntity<ProblemDetail> response, String expectedErrorCode) {
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
         ProblemDetail body = Objects.requireNonNull(response.getBody());
-        assertThat(body.getProperties()).containsEntry("errorCode", "AUTH_STATE_STORE_UNAVAILABLE");
+        assertThat(body.getProperties()).containsEntry("errorCode", expectedErrorCode);
         assertThat(body.getDetail())
             .doesNotContain("localhost")
             .doesNotContain("127.0.0.1")

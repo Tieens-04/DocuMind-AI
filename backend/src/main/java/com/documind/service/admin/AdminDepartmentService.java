@@ -9,10 +9,12 @@ import com.documind.domain.entity.UserEntity;
 import com.documind.exception.AdminConflictException;
 import com.documind.exception.InvalidAdminRequestException;
 import com.documind.exception.ResourceNotFoundException;
+import com.documind.infrastructure.persistence.VietnameseSearchNormalizer;
 import com.documind.repository.DepartmentRepository;
 import com.documind.repository.DocumentRepository;
 import com.documind.repository.UserRepository;
 import com.documind.service.rag.RagCacheService;
+import jakarta.persistence.criteria.Predicate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -22,6 +24,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -135,11 +138,31 @@ public class AdminDepartmentService {
         return AdminServiceSupport.executeInTransaction(transactionManager, true, () -> {
             AdminServiceSupport.verifyActiveSystemAdmin(userRepository, actorUserId);
             PageRequest pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.ASC, "code"));
+            Specification<DepartmentEntity> spec = buildDepartmentSearchSpecification(normalizedQuery);
             Page<AdminDepartmentResponse> result = departmentRepository
-                .searchDepartments(normalizedQuery, pageable)
+                .findAll(spec, pageable)
                 .map(AdminDepartmentResponse::fromEntity);
             return PageResponse.from(result);
         });
+    }
+
+    static Specification<DepartmentEntity> buildDepartmentSearchSpecification(String normalizedQuery) {
+        return (root, cq, cb) -> {
+            if (normalizedQuery == null) {
+                return null;
+            }
+            String lowerQuery = normalizedQuery.toLowerCase(Locale.ROOT);
+            String foldedQuery = VietnameseSearchNormalizer.normalizeForSearch(normalizedQuery);
+            Predicate codeMatch = cb.greaterThan(cb.locate(cb.lower(root.get("code")), lowerQuery), 0);
+            Predicate nameMatch = foldedQuery != null
+                ? cb.like(
+                    VietnameseSearchNormalizer.accentFoldedExpression(cb, root.get("name")),
+                    "%" + VietnameseSearchNormalizer.escapeLikeLiteral(foldedQuery) + "%",
+                    '\\'
+                )
+                : cb.greaterThan(cb.locate(cb.lower(root.get("name")), lowerQuery), 0);
+            return cb.or(codeMatch, nameMatch);
+        };
     }
 
     public AdminDepartmentResponse getDepartment(UUID departmentId, UUID actorUserId) {

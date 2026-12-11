@@ -1,6 +1,7 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import DocumentsPage from '@/app/(workspace)/documents/page';
 import { resetTokenManagerForTests, setSessionTokens } from '@/lib/auth/token-manager';
@@ -54,6 +55,20 @@ function buildDoc(overrides: Partial<DocumentResponse> = {}): DocumentResponse {
     updatedAt: '2026-11-27T09:05:00Z',
     ...overrides,
   };
+}
+
+function createFakePreviewWindow() {
+  const win = {
+    opener: window as Window | null,
+    closed: false,
+    location: {
+      replace: vi.fn(),
+    },
+    close: vi.fn(() => {
+      win.closed = true;
+    }),
+  };
+  return win;
 }
 
 describe('DocumentsPage workspace integration', () => {
@@ -533,8 +548,14 @@ describe('DocumentsPage workspace integration', () => {
       currentVersion: 3,
     });
 
-    const openSpy = vi.fn(() => ({} as Window));
+    const openedWindows: Array<ReturnType<typeof createFakePreviewWindow>> = [];
+    const openSpy = vi.fn(() => {
+      const win = createFakePreviewWindow();
+      openedWindows.push(win);
+      return win as unknown as Window;
+    });
     vi.stubGlobal('open', openSpy);
+    const toastErrorSpy = vi.spyOn(toast, 'error').mockImplementation(() => '');
 
     let previewMode: 'safe' | 'unsafe' = 'unsafe';
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -624,23 +645,32 @@ describe('DocumentsPage workspace integration', () => {
     ).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Xem trước Sổ tay kỹ thuật.pdf' }));
+    expect(openSpy).toHaveBeenCalledTimes(1);
+    expect(openSpy).toHaveBeenLastCalledWith('', '_blank');
+    expect(openedWindows[0].opener).toBeNull();
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
         expect.stringContaining('/doc-own/preview-url'),
         expect.anything(),
       );
+      expect(toastErrorSpy).toHaveBeenCalledWith('Liên kết xem trước không hợp lệ.');
     });
-    expect(openSpy).not.toHaveBeenCalled();
+    expect(openedWindows[0].location.replace).not.toHaveBeenCalled();
+    expect(openedWindows[0].close).toHaveBeenCalledTimes(1);
 
+    toastErrorSpy.mockClear();
     previewMode = 'safe';
     await user.click(screen.getByRole('button', { name: 'Xem trước Sổ tay kỹ thuật.pdf' }));
+    expect(openSpy).toHaveBeenCalledTimes(2);
+    expect(openSpy).toHaveBeenLastCalledWith('', '_blank');
+    expect(openedWindows[1].opener).toBeNull();
     await waitFor(() => {
-      expect(openSpy).toHaveBeenCalledWith(
+      expect(openedWindows[1].location.replace).toHaveBeenCalledWith(
         'http://localhost:9000/signed/doc-own.pdf',
-        '_blank',
-        'noopener,noreferrer',
       );
     });
+    expect(openedWindows[1].close).not.toHaveBeenCalled();
+    expect(toastErrorSpy).not.toHaveBeenCalled();
 
     await user.click(
       screen.getByRole('button', { name: 'Cập nhật phiên bản mới cho Sổ tay kỹ thuật.pdf' }),
@@ -900,5 +930,155 @@ describe('DocumentsPage workspace integration', () => {
 
     expect(listUrls.length).toBeGreaterThan(countAfterSearch);
     expect(listUrls[listUrls.length - 1]).toContain('q=chinh+sach');
+  });
+
+  it('handles blocked pop-ups, preview API failures, superseding clicks, and unmount aborts cleanly', async () => {
+    const docA = buildDoc({
+      id: 'doc-preview-a',
+      originalName: 'Tài liệu A.pdf',
+    });
+    const docB = buildDoc({
+      id: 'doc-preview-b',
+      originalName: 'Tài liệu B.pdf',
+    });
+
+    const openedWindows: Array<ReturnType<typeof createFakePreviewWindow>> = [];
+    let blockPopup = true;
+    const openSpy = vi.fn(() => {
+      if (blockPopup) {
+        return null;
+      }
+      const win = createFakePreviewWindow();
+      openedWindows.push(win);
+      return win as unknown as Window;
+    });
+    vi.stubGlobal('open', openSpy);
+    const toastErrorSpy = vi.spyOn(toast, 'error').mockImplementation(() => '');
+
+    let failPreviewA = false;
+    let holdPreviewAPending = false;
+    const pendingPreviewSignals: Array<AbortSignal | null | undefined> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/documents/doc-preview-a/preview-url')) {
+        if (failPreviewA) {
+          return new Response(
+            JSON.stringify({ status: 500, detail: 'Không thể tạo liên kết xem trước.' }),
+            { status: 500 },
+          );
+        }
+        if (holdPreviewAPending) {
+          pendingPreviewSignals.push(init?.signal);
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener(
+              'abort',
+              () => reject(new DOMException('The operation was aborted.', 'AbortError')),
+              { once: true },
+            );
+          });
+        }
+      }
+      if (url.endsWith('/api/v1/documents/doc-preview-b/preview-url')) {
+        return new Response(
+          JSON.stringify({
+            documentId: 'doc-preview-b',
+            originalName: 'Tài liệu B.pdf',
+            mimeType: 'application/pdf',
+            fileExtension: 'pdf',
+            currentVersion: 1,
+            pageNumber: null,
+            previewUrl: 'http://localhost:9000/signed/doc-preview-b.pdf',
+            expiresAt: '2026-11-27T11:00:00Z',
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          items: [docA, docB],
+          page: 0,
+          size: 100,
+          totalElements: 2,
+          totalPages: 1,
+        }),
+        { status: 200 },
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const user = userEvent.setup();
+    const { unmount } = render(<DocumentsPage />);
+
+    expect(await screen.findByText('Tài liệu A.pdf')).toBeInTheDocument();
+    expect(screen.getByText('Tài liệu B.pdf')).toBeInTheDocument();
+
+    const previewBtnA = screen.getByRole('button', { name: 'Xem trước Tài liệu A.pdf' });
+    const previewBtnB = screen.getByRole('button', { name: 'Xem trước Tài liệu B.pdf' });
+
+    // 1. Pop-up blocked: warn immediately and make 0 /preview-url API calls
+    await user.click(previewBtnA);
+    expect(openSpy).toHaveBeenCalledTimes(1);
+    expect(openSpy).toHaveBeenLastCalledWith('', '_blank');
+    expect(toastErrorSpy).toHaveBeenCalledWith(
+      'Trình duyệt đã chặn cửa sổ xem trước. Vui lòng cho phép pop-up và thử lại.',
+    );
+    expect(
+      fetchMock.mock.calls.some(([calledUrl]) => String(calledUrl).includes('/preview-url')),
+    ).toBe(false);
+
+    // 2. API failure: open blank tab synchronously with opener = null, then close on error
+    toastErrorSpy.mockClear();
+    blockPopup = false;
+    failPreviewA = true;
+    await user.click(previewBtnA);
+    expect(openedWindows).toHaveLength(1);
+    expect(openedWindows[0].opener).toBeNull();
+    await waitFor(() => {
+      expect(toastErrorSpy).toHaveBeenCalled();
+      expect(openedWindows[0].close).toHaveBeenCalledTimes(1);
+    });
+    expect(openedWindows[0].location.replace).not.toHaveBeenCalled();
+
+    // 3. Superseding click: clicking Doc B aborts pending Doc A and closes Doc A's blank tab
+    toastErrorSpy.mockClear();
+    failPreviewA = false;
+    holdPreviewAPending = true;
+    await user.click(previewBtnA);
+    await waitFor(() => {
+      expect(pendingPreviewSignals).toHaveLength(1);
+    });
+    const windowA = openedWindows[1];
+    expect(windowA.opener).toBeNull();
+    expect(windowA.close).not.toHaveBeenCalled();
+
+    await user.click(previewBtnB);
+    expect(pendingPreviewSignals[0]?.aborted).toBe(true);
+    expect(windowA.close).toHaveBeenCalledTimes(1);
+    expect(windowA.location.replace).not.toHaveBeenCalled();
+
+    const windowB = openedWindows[2];
+    expect(windowB.opener).toBeNull();
+    await waitFor(() => {
+      expect(windowB.location.replace).toHaveBeenCalledWith(
+        'http://localhost:9000/signed/doc-preview-b.pdf',
+      );
+    });
+    expect(windowB.close).not.toHaveBeenCalled();
+    expect(toastErrorSpy).not.toHaveBeenCalled();
+
+    // 4. Unmount while preview is pending: immediately aborts and closes blank tab
+    await user.click(previewBtnA);
+    await waitFor(() => {
+      expect(pendingPreviewSignals).toHaveLength(2);
+    });
+    const windowC = openedWindows[3];
+    expect(windowC.opener).toBeNull();
+    expect(windowC.close).not.toHaveBeenCalled();
+
+    unmount();
+    expect(pendingPreviewSignals[1]?.aborted).toBe(true);
+    expect(windowC.close).toHaveBeenCalledTimes(1);
+    expect(windowC.location.replace).not.toHaveBeenCalled();
+    expect(toastErrorSpy).not.toHaveBeenCalled();
   });
 });

@@ -192,7 +192,7 @@ public class RateLimitService implements AutoCloseable {
         long startedAtNanos = System.nanoTime();
         RateLimitProperties.LoginLimits limits = properties.login();
         Duration period = limits.period();
-        String safeIp = (ipAddress != null && !ipAddress.isBlank()) ? ipAddress.trim() : "unknown";
+        String safeIp = normalizeIp(ipAddress);
         String safeEmail = (normalizedEmail != null && !normalizedEmail.isBlank())
             ? normalizedEmail.trim().toLowerCase(java.util.Locale.ROOT)
             : "unknown";
@@ -205,19 +205,50 @@ public class RateLimitService implements AutoCloseable {
         // under maxmemory-policy noeviction.
         EstimationProbe ipEstimate = estimateSingleBucket(ipKey, limits.ipLimit(), period);
         if (!ipEstimate.canBeConsumed()) {
-            rejectLoginAttempt(ipEstimate.getNanosToWaitForRefill(), safeIp, endpoint, startedAtNanos);
+            rejectUnauthenticatedAttempt(
+                ipEstimate.getNanosToWaitForRefill(), safeIp, endpoint, startedAtNanos,
+                "RATE_LIMIT:LOGIN", "Too many login attempts"
+            );
         }
 
         // Consume ip+email before consuming ip so a single locked account on a shared office NAT
         // does not drain the shared ipLimit quota for coworkers.
         ConsumptionProbe ipEmailProbe = consumeSingleBucket(ipEmailKey, limits.ipEmailLimit(), period);
         if (!ipEmailProbe.isConsumed()) {
-            rejectLoginAttempt(ipEmailProbe.getNanosToWaitForRefill(), safeIp, endpoint, startedAtNanos);
+            rejectUnauthenticatedAttempt(
+                ipEmailProbe.getNanosToWaitForRefill(), safeIp, endpoint, startedAtNanos,
+                "RATE_LIMIT:LOGIN", "Too many login attempts"
+            );
         }
 
         ConsumptionProbe ipProbe = consumeSingleBucket(ipKey, limits.ipLimit(), period);
         if (!ipProbe.isConsumed()) {
-            rejectLoginAttempt(ipProbe.getNanosToWaitForRefill(), safeIp, endpoint, startedAtNanos);
+            rejectUnauthenticatedAttempt(
+                ipProbe.getNanosToWaitForRefill(), safeIp, endpoint, startedAtNanos,
+                "RATE_LIMIT:LOGIN", "Too many login attempts"
+            );
+        }
+    }
+
+    /**
+     * Enforces per-IP distributed rate limiting on {@code POST /api/v1/auth/refresh} before hitting
+     * PostgreSQL refresh token lookups or {@code FOR UPDATE} row locks.
+     */
+    public void consumeRefreshAttempt(String ipAddress, String endpoint) {
+        if (!properties.enabled()) {
+            return;
+        }
+        long startedAtNanos = System.nanoTime();
+        RateLimitProperties.RefreshLimits limits = properties.refresh();
+        String safeIp = normalizeIp(ipAddress);
+        String ipKey = buildRefreshIpBucketKey(safeIp);
+
+        ConsumptionProbe ipProbe = consumeSingleBucket(ipKey, limits.ipLimit(), limits.period());
+        if (!ipProbe.isConsumed()) {
+            rejectUnauthenticatedAttempt(
+                ipProbe.getNanosToWaitForRefill(), safeIp, endpoint, startedAtNanos,
+                "RATE_LIMIT:REFRESH", "Too many token refresh attempts"
+            );
         }
     }
 
@@ -283,13 +314,20 @@ public class RateLimitService implements AutoCloseable {
         }
     }
 
-    private void rejectLoginAttempt(long nanosToWaitForRefill, String safeIp, String endpoint, long startedAtNanos) {
+    private void rejectUnauthenticatedAttempt(
+        long nanosToWaitForRefill,
+        String safeIp,
+        String endpoint,
+        long startedAtNanos,
+        String auditPrefix,
+        String messagePrefix
+    ) {
         long nanosToWait = Math.max(1L, nanosToWaitForRefill);
         long retryAfterSeconds = Math.max(1L, (nanosToWait + NANOS_PER_SECOND - 1L) / NANOS_PER_SECOND);
         AuditLogService auditLogService = auditLogServiceSupplier.get();
         if (auditLogService != null) {
             long latencyMs = Math.max(0L, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAtNanos));
-            String detail = "RATE_LIMIT:LOGIN"
+            String detail = auditPrefix
                 + (endpoint != null && !endpoint.isBlank() ? ":" + endpoint : "");
             auditLogService.recordRateLimitRejectionAsync(new AuditLogService.RateLimitAuditPayload(
                 null,
@@ -302,12 +340,12 @@ public class RateLimitService implements AutoCloseable {
         }
         throw new RateLimitExceededException(
             retryAfterSeconds,
-            "Too many login attempts. Retry after " + retryAfterSeconds + " seconds"
+            messagePrefix + ". Retry after " + retryAfterSeconds + " seconds"
         );
     }
 
     public static String buildLoginIpEmailBucketKey(String ipAddress, String normalizedEmail) {
-        String safeIp = (ipAddress != null && !ipAddress.isBlank()) ? ipAddress.trim() : "unknown";
+        String safeIp = normalizeIp(ipAddress);
         String safeEmail = (normalizedEmail != null && !normalizedEmail.isBlank())
             ? normalizedEmail.trim().toLowerCase(java.util.Locale.ROOT)
             : "unknown";
@@ -315,8 +353,15 @@ public class RateLimitService implements AutoCloseable {
     }
 
     public static String buildLoginIpBucketKey(String ipAddress) {
-        String safeIp = (ipAddress != null && !ipAddress.isBlank()) ? ipAddress.trim() : "unknown";
-        return KEY_PREFIX + "login:ip:" + sha256Prefix(safeIp);
+        return KEY_PREFIX + "login:ip:" + sha256Prefix(normalizeIp(ipAddress));
+    }
+
+    public static String buildRefreshIpBucketKey(String ipAddress) {
+        return KEY_PREFIX + "refresh:ip:" + sha256Prefix(normalizeIp(ipAddress));
+    }
+
+    private static String normalizeIp(String ipAddress) {
+        return (ipAddress != null && !ipAddress.isBlank()) ? ipAddress.trim() : "unknown";
     }
 
     private static String sha256Prefix(String raw) {

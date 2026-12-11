@@ -7,6 +7,8 @@ import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.boot.autoconfigure.jdbc.JdbcConnectionDetails;
 import org.springframework.mock.env.MockEnvironment;
 
+import java.util.List;
+
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -140,6 +142,136 @@ class ProdSecurityStartupValidatorTest {
         assertThatThrownBy(validator::validate)
             .isInstanceOf(IllegalStateException.class)
             .hasMessageContaining("CORS_ALLOWED_ORIGINS");
+    }
+
+    @Test
+    void failsClosedInProdWhenDevCallerFallbackIsEnabled() {
+        MockEnvironment env = prodEnv(STRONG_DB_PASSWORD, "https://app.documind.ai")
+            .withProperty("documind.security.dev-caller-fallback.enabled", "true");
+        ProdSecurityStartupValidator validator =
+            new ProdSecurityStartupValidator(env, strongStorage(), emptyJdbcProvider());
+
+        assertThatThrownBy(validator::validate)
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("dev-caller-fallback");
+    }
+
+    @Test
+    void failsClosedInProdWhenCorsOriginsAreInvalidWildcardOrLoopback() {
+        List<String> invalidCorsConfigs = List.of(
+            " , ",
+            "https://*.documind.ai",
+            "https://app documind.ai",
+            "ftp://app.documind.ai",
+            "app.documind.ai",
+            "https://",
+            "http://localhost:3002",
+            "http://sub.localhost:3002",
+            "http://localhost.:3002",
+            "http://127.0.0.1:3002",
+            "http://[::1]:3002",
+            "http://[0:0:0:0:0:0:0:1]:3002",
+            "http://[0:0:0:0:0:0:0:0]:3002",
+            "http://0.0.0.0:3002",
+            "http://[::]:3002",
+            "https://app.documind.ai,http://localhost:3002"
+        );
+
+        for (String corsOrigins : invalidCorsConfigs) {
+            ProdSecurityStartupValidator validator = new ProdSecurityStartupValidator(
+                prodEnv(STRONG_DB_PASSWORD, corsOrigins),
+                strongStorage(),
+                emptyJdbcProvider()
+            );
+
+            assertThatThrownBy(validator::validate)
+                .as("CORS origins '%s' must fail closed in prod", corsOrigins)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("CORS_ALLOWED_ORIGINS");
+        }
+
+        MockEnvironment indexedMixedEnv = new MockEnvironment()
+            .withProperty("spring.datasource.password", STRONG_DB_PASSWORD)
+            .withProperty("documind.security.cors.allowed-origins[0]", "https://app.documind.ai")
+            .withProperty("documind.security.cors.allowed-origins[1]", "http://127.0.0.1:3002");
+        indexedMixedEnv.setActiveProfiles("prod");
+
+        ProdSecurityStartupValidator indexedValidator =
+            new ProdSecurityStartupValidator(indexedMixedEnv, strongStorage(), emptyJdbcProvider());
+        assertThatThrownBy(indexedValidator::validate)
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("CORS_ALLOWED_ORIGINS");
+    }
+
+    @Test
+    void passesInProdForNonLoopbackInternalHttpAndMultiOriginCors() {
+        for (String corsOrigins : List.of(
+            "http://documind.internal",
+            "https://app.documind.ai, http://documind.internal:3002",
+            "http://[2001:db8::1]:3002"
+        )) {
+            ProdSecurityStartupValidator validator = new ProdSecurityStartupValidator(
+                prodEnv(STRONG_DB_PASSWORD, corsOrigins),
+                strongStorage(),
+                emptyJdbcProvider()
+            );
+
+            assertThatCode(validator::validate)
+                .as("Valid prod CORS origins '%s' should pass", corsOrigins)
+                .doesNotThrowAnyException();
+        }
+    }
+
+    @Test
+    void validatesOptionalPublicBaseUrlInProd() {
+        for (String blankOrNull : new String[] {null, "", "   "}) {
+            MockEnvironment env = prodEnv(STRONG_DB_PASSWORD, "https://app.documind.ai");
+            if (blankOrNull != null) {
+                env.setProperty("PUBLIC_BASE_URL", blankOrNull);
+            }
+            ProdSecurityStartupValidator validator =
+                new ProdSecurityStartupValidator(env, strongStorage(), emptyJdbcProvider());
+            assertThatCode(validator::validate).doesNotThrowAnyException();
+        }
+
+        MockEnvironment validHttpsPublicUrl = prodEnv(STRONG_DB_PASSWORD, "https://app.documind.ai")
+            .withProperty("PUBLIC_BASE_URL", "https://api.documind.ai");
+        assertThatCode(
+            new ProdSecurityStartupValidator(validHttpsPublicUrl, strongStorage(), emptyJdbcProvider())::validate
+        ).doesNotThrowAnyException();
+
+        MockEnvironment validInternalHttpPublicUrl = prodEnv(STRONG_DB_PASSWORD, "https://app.documind.ai")
+            .withProperty("documind.storage.preview-public-base-url", "http://api.documind.internal");
+        assertThatCode(
+            new ProdSecurityStartupValidator(validInternalHttpPublicUrl, strongStorage(), emptyJdbcProvider())::validate
+        ).doesNotThrowAnyException();
+
+        for (String invalidPublicUrl : List.of(
+            "http://localhost:8081",
+            "http://127.0.0.1:8081",
+            "http://[::1]:8081",
+            "http://0.0.0.0:8081",
+            "ftp://api.documind.ai",
+            "https://bad host"
+        )) {
+            MockEnvironment envWithPublicVar = prodEnv(STRONG_DB_PASSWORD, "https://app.documind.ai")
+                .withProperty("PUBLIC_BASE_URL", invalidPublicUrl);
+            assertThatThrownBy(
+                new ProdSecurityStartupValidator(envWithPublicVar, strongStorage(), emptyJdbcProvider())::validate
+            )
+                .as("PUBLIC_BASE_URL '%s' must fail closed in prod", invalidPublicUrl)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("PUBLIC_BASE_URL");
+
+            MockEnvironment envWithProperty = prodEnv(STRONG_DB_PASSWORD, "https://app.documind.ai")
+                .withProperty("documind.storage.preview-public-base-url", invalidPublicUrl);
+            assertThatThrownBy(
+                new ProdSecurityStartupValidator(envWithProperty, strongStorage(), emptyJdbcProvider())::validate
+            )
+                .as("preview-public-base-url '%s' must fail closed in prod", invalidPublicUrl)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("PUBLIC_BASE_URL");
+        }
     }
 
     private static MockEnvironment prodEnv(String dbPassword, String corsOrigins) {

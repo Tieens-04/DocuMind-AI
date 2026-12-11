@@ -908,6 +908,104 @@ class RateLimitIntegrationTest {
         }
     }
 
+    @Test
+    void enforcesRefreshRateLimitAudits429IsolatesIpsAndFailsClosedOnRedisOutage() throws Exception {
+        RedisURI redisUri = RedisURI.builder()
+            .withHost(RedisTestcontainersConfig.sharedHost())
+            .withPort(RedisTestcontainersConfig.sharedMappedPort())
+            .withTimeout(Duration.ofMillis(500))
+            .build();
+        RateLimitProperties strictRefreshProps = new RateLimitProperties(
+            true,
+            Duration.ofSeconds(5),
+            RateLimitProperties.ChatLimits.defaults(),
+            RateLimitProperties.UploadLimits.defaults(),
+            RateLimitProperties.LoginLimits.defaults(),
+            new RateLimitProperties.RefreshLimits(Duration.ofSeconds(30), 3)
+        );
+        RedisClient refreshClient = RedisClient.create();
+        try (RateLimitService refreshLimiter = new RateLimitService(refreshClient, redisUri, auditLogService, strictRefreshProps)) {
+            String floodIp = "198.51.100.88";
+            String unaffectedIp = "198.51.100.89";
+            for (int i = 0; i < 3; i++) {
+                refreshLimiter.consumeRefreshAttempt(floodIp, "/api/v1/auth/refresh");
+            }
+            assertThatThrownBy(() -> refreshLimiter.consumeRefreshAttempt(floodIp, "/api/v1/auth/refresh"))
+                .isInstanceOf(RateLimitExceededException.class)
+                .satisfies(ex -> assertThat(((RateLimitExceededException) ex).retryAfterSeconds()).isPositive());
+
+            // Other IPs remain isolated and unaffected
+            refreshLimiter.consumeRefreshAttempt(unaffectedIp, "/api/v1/auth/refresh");
+        } finally {
+            refreshClient.shutdown();
+        }
+
+        // End-to-end HTTP POST /api/v1/auth/refresh enforces default 60/min per-IP limit before touching PostgreSQL
+        for (int i = 1; i <= 60; i++) {
+            HttpResponse<String> invalidResp = client.sendJson(
+                port,
+                "POST",
+                "/api/v1/auth/refresh",
+                Map.of("refreshToken", "invalid-flood-token"),
+                null
+            );
+            assertThat(invalidResp.statusCode())
+                .as("Refresh attempt #%d below ipLimit should pass rate limit and fail with 401", i)
+                .isEqualTo(401);
+        }
+
+        HttpResponse<String> blockedResp = client.sendJson(
+            port,
+            "POST",
+            "/api/v1/auth/refresh",
+            Map.of("refreshToken", "invalid-flood-token"),
+            null
+        );
+        assertThat(blockedResp.statusCode()).isEqualTo(429);
+        assertThat(Integer.parseInt(blockedResp.headers().firstValue(HttpHeaders.RETRY_AFTER).orElse("0")))
+            .isPositive();
+        JsonNode blockedProblem = objectMapper.readTree(blockedResp.body());
+        assertThat(blockedProblem.path("errorCode").asText()).isEqualTo("RATE_LIMIT_EXCEEDED");
+
+        auditLogService.awaitPendingWrites(Duration.ofSeconds(5));
+        List<Map<String, Object>> refreshRateAudits = jdbcTemplate.queryForList(
+            """
+            SELECT user_id, department_id, action_type, query_text, status_code
+            FROM audit_logs
+            WHERE action_type = 'RATE_LIMITED'
+              AND query_text = 'RATE_LIMIT:REFRESH:/api/v1/auth/refresh'
+            """
+        );
+        assertThat(refreshRateAudits).hasSize(2);
+        assertThat(refreshRateAudits)
+            .allSatisfy(row -> {
+                assertThat(row.get("user_id")).isNull();
+                assertThat(row.get("department_id")).isNull();
+                assertThat(row.get("status_code")).isEqualTo(429);
+            });
+
+        // Fail-closed 503 when Redis store is unavailable
+        try (GenericContainer<?> isolatedRedis = new GenericContainer<>(DockerImageName.parse(RedisTestcontainersConfig.REDIS_IMAGE))
+            .withExposedPorts(6379)
+            .waitingFor(Wait.forListeningPort())) {
+            isolatedRedis.start();
+            RedisURI isolatedUri = RedisURI.builder()
+                .withHost(isolatedRedis.getHost())
+                .withPort(isolatedRedis.getMappedPort(6379))
+                .withTimeout(Duration.ofMillis(300))
+                .build();
+            RedisClient isolatedClient = RedisClient.create();
+            try (RateLimitService failingLimiter = new RateLimitService(isolatedClient, isolatedUri, null, RateLimitProperties.defaults())) {
+                failingLimiter.consumeRefreshAttempt("198.51.100.90", "/api/v1/auth/refresh");
+                isolatedRedis.stop();
+                assertThatThrownBy(() -> failingLimiter.consumeRefreshAttempt("198.51.100.90", "/api/v1/auth/refresh"))
+                    .isInstanceOf(RateLimitStoreUnavailableException.class);
+            } finally {
+                isolatedClient.shutdown();
+            }
+        }
+    }
+
     private void awaitChatAuditCount(int statusCode, int expectedCount, Duration timeout) throws InterruptedException {
         long deadlineNanos = System.nanoTime() + timeout.toNanos();
         Integer last = 0;

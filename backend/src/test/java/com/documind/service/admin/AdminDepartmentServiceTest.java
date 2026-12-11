@@ -14,13 +14,21 @@ import com.documind.repository.DepartmentRepository;
 import com.documind.repository.DocumentRepository;
 import com.documind.repository.UserRepository;
 import com.documind.service.rag.RagCacheService;
+import jakarta.persistence.criteria.CriteriaBuilder;
+import jakarta.persistence.criteria.CriteriaQuery;
+import jakarta.persistence.criteria.Predicate;
+import jakarta.persistence.criteria.Root;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Mockito;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionException;
@@ -38,7 +46,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -133,6 +140,7 @@ class AdminDepartmentServiceTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
     void listAndGetDepartmentsValidatePagingAndSupportKeywordSearch() {
         assertThatThrownBy(() -> service.listDepartments(null, -1, 20, ADMIN_ID))
             .isInstanceOf(InvalidAdminRequestException.class);
@@ -142,17 +150,51 @@ class AdminDepartmentServiceTest {
             .isInstanceOf(InvalidAdminRequestException.class);
 
         DepartmentEntity dept = department(DEPT_ID, "FIN", "Tài chính");
-        when(departmentRepository.searchDepartments(eq("fin"), any(Pageable.class)))
-            .thenReturn(new PageImpl<>(List.of(dept), PageRequest.of(0, 20), 1));
-        when(departmentRepository.searchDepartments(isNull(), any(Pageable.class)))
+        when(departmentRepository.findAll(any(Specification.class), any(Pageable.class)))
             .thenReturn(new PageImpl<>(List.of(dept), PageRequest.of(0, 20), 1));
 
-        PageResponse<AdminDepartmentResponse> filtered = service.listDepartments("  fin  ", 0, 20, ADMIN_ID);
+        PageResponse<AdminDepartmentResponse> filtered = service.listDepartments("  Nhân_sự%  ", 0, 20, ADMIN_ID);
         assertThat(filtered.items()).hasSize(1);
         assertThat(filtered.items().getFirst().code()).isEqualTo("FIN");
 
         PageResponse<AdminDepartmentResponse> unfiltered = service.listDepartments("   ", 0, 20, ADMIN_ID);
         assertThat(unfiltered.totalElements()).isEqualTo(1L);
+
+        PageResponse<AdminDepartmentResponse> combiningMarkOnly = service.listDepartments("\u0301", 0, 20, ADMIN_ID);
+        assertThat(combiningMarkOnly.items()).hasSize(1);
+
+        ArgumentCaptor<Specification<DepartmentEntity>> specCaptor = ArgumentCaptor.forClass(Specification.class);
+        ArgumentCaptor<Pageable> pageableCaptor = ArgumentCaptor.forClass(Pageable.class);
+        verify(departmentRepository, Mockito.times(3)).findAll(specCaptor.capture(), pageableCaptor.capture());
+
+        for (Pageable capturedPage : pageableCaptor.getAllValues()) {
+            assertThat(capturedPage.getSort()).isEqualTo(Sort.by(Sort.Direction.ASC, "code"));
+        }
+
+        // 1. Accented + wildcard query folds Vietnamese diacritics on name, escapes LIKE wildcards, and matches code
+        Root<DepartmentEntity> accentedRoot = mock(Root.class, Mockito.RETURNS_DEEP_STUBS);
+        CriteriaQuery<?> cq = mock(CriteriaQuery.class);
+        CriteriaBuilder accentedCb = mock(CriteriaBuilder.class, Mockito.RETURNS_DEEP_STUBS);
+        specCaptor.getAllValues().get(0).toPredicate(accentedRoot, cq, accentedCb);
+        verify(accentedRoot).get("code");
+        verify(accentedRoot).get("name");
+        verify(accentedCb).locate(any(), eq("nhân_sự%"));
+        verify(accentedCb).function(eq("normalize"), eq(String.class), any());
+        verify(accentedCb).function(eq("translate"), eq(String.class), any(), any(), any());
+        verify(accentedCb).like(any(), eq("%nhan\\_su\\%%"), eq('\\'));
+        verify(accentedCb).or(any(Predicate.class), any(Predicate.class));
+
+        // 2. Blank query returns null predicate (unfiltered list)
+        Root<DepartmentEntity> blankRoot = mock(Root.class, Mockito.RETURNS_DEEP_STUBS);
+        CriteriaBuilder blankCb = mock(CriteriaBuilder.class, Mockito.RETURNS_DEEP_STUBS);
+        assertThat(specCaptor.getAllValues().get(1).toPredicate(blankRoot, cq, blankCb)).isNull();
+
+        // 3. Combining-mark-only query falls back to locate(lower(name), lowerQuery) when foldedQuery is null
+        Root<DepartmentEntity> fallbackRoot = mock(Root.class, Mockito.RETURNS_DEEP_STUBS);
+        CriteriaBuilder fallbackCb = mock(CriteriaBuilder.class, Mockito.RETURNS_DEEP_STUBS);
+        specCaptor.getAllValues().get(2).toPredicate(fallbackRoot, cq, fallbackCb);
+        verify(fallbackCb, Mockito.times(2)).locate(any(), eq("\u0301"));
+        verify(fallbackCb, never()).like(any(), any(String.class), eq('\\'));
 
         when(departmentRepository.findById(DEPT_ID)).thenReturn(Optional.of(dept));
         assertThat(service.getDepartment(DEPT_ID, ADMIN_ID).code()).isEqualTo("FIN");
@@ -213,7 +255,7 @@ class AdminDepartmentServiceTest {
             .isInstanceOf(AdminConflictException.class)
             .satisfies(ex -> assertThat(((AdminConflictException) ex).errorCode())
                 .isEqualTo(AdminConflictException.CODE_DEPARTMENT_IN_USE));
-        verify(departmentRepository, never()).delete(any());
+        verify(departmentRepository, never()).delete(any(DepartmentEntity.class));
 
         // 2. Referenced by documents -> 409 DEPARTMENT_IN_USE
         when(userRepository.existsByDepartmentId(DEPT_ID)).thenReturn(false);
@@ -222,7 +264,7 @@ class AdminDepartmentServiceTest {
             .isInstanceOf(AdminConflictException.class)
             .satisfies(ex -> assertThat(((AdminConflictException) ex).errorCode())
                 .isEqualTo(AdminConflictException.CODE_DEPARTMENT_IN_USE));
-        verify(departmentRepository, never()).delete(any());
+        verify(departmentRepository, never()).delete(any(DepartmentEntity.class));
 
         // 3. Concurrent FK violation race -> 409 DEPARTMENT_IN_USE
         when(documentRepository.existsByDepartmentId(DEPT_ID)).thenReturn(false);
