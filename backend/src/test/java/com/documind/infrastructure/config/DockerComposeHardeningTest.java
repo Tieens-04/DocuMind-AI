@@ -95,9 +95,15 @@ class DockerComposeHardeningTest {
             .contains("HIKARI_MAX_POOL_SIZE: ${HIKARI_MAX_POOL_SIZE:-}")
             .contains("HIKARI_MIN_IDLE: ${HIKARI_MIN_IDLE:-}")
             .contains("HIKARI_CONNECTION_TIMEOUT_MS: ${HIKARI_CONNECTION_TIMEOUT_MS:-}")
+            .contains("REDIS_TIMEOUT: ${REDIS_TIMEOUT:-}")
+            .contains("RAG_SSE_TIMEOUT: ${RAG_SSE_TIMEOUT:-}")
+            .contains("RATE_LIMIT_REFRESH_PERIOD: ${RATE_LIMIT_REFRESH_PERIOD:-1m}")
+            .contains("RATE_LIMIT_REFRESH_IP_LIMIT: ${RATE_LIMIT_REFRESH_IP_LIMIT:-60}")
             .contains("INGESTION_MAX_CONCURRENT_DOCS: ${INGESTION_MAX_CONCURRENT_DOCS:-}")
             .contains("INGESTION_MAX_CONCURRENT_BATCHES: ${INGESTION_MAX_CONCURRENT_BATCHES:-}")
             .contains("PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}")
+            .doesNotContain("REDIS_TIMEOUT: ${REDIS_TIMEOUT:-500ms}")
+            .doesNotContain("RAG_SSE_TIMEOUT: ${RAG_SSE_TIMEOUT:-120s}")
             .doesNotContain("PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://");
 
         String backendDockerfile = Files.readString(resolveRepoPath("backend/Dockerfile"), StandardCharsets.UTF_8);
@@ -106,12 +112,21 @@ class DockerComposeHardeningTest {
             "HIKARI_MAX_POOL_SIZE",
             "HIKARI_MIN_IDLE",
             "HIKARI_CONNECTION_TIMEOUT_MS",
+            "REDIS_TIMEOUT",
+            "RAG_SSE_TIMEOUT",
             "INGESTION_MAX_CONCURRENT_DOCS",
             "INGESTION_MAX_CONCURRENT_BATCHES"
         )) {
             assertThat(backendDockerfile)
                 .contains("[ -z \\\"${" + optionalVar + ":-}\\\" ] && unset " + optionalVar + ";");
         }
+
+        String envExample = Files.readString(resolveRepoPath(".env.example"), StandardCharsets.UTF_8);
+        assertThat(envExample)
+            .contains("# RAG_SSE_TIMEOUT=120s")
+            .contains("# RATE_LIMIT_REFRESH_PERIOD=1m")
+            .contains("# RATE_LIMIT_REFRESH_IP_LIMIT=60")
+            .doesNotContainPattern(Pattern.compile("(?m)^RAG_SSE_TIMEOUT="));
     }
 
     @Test

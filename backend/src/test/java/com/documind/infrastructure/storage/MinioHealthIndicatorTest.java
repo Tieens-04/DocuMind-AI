@@ -23,12 +23,12 @@ class MinioHealthIndicatorTest {
     @SuppressWarnings("unchecked")
     void reportsUpWhenBucketExists() {
         S3Client s3 = mock(S3Client.class);
-        AtomicReference<String> probedBucket = new AtomicReference<>();
+        AtomicReference<HeadBucketRequest> probedRequest = new AtomicReference<>();
         when(s3.headBucket(any(Consumer.class))).thenAnswer(invocation -> {
             Consumer<HeadBucketRequest.Builder> consumer = invocation.getArgument(0);
             HeadBucketRequest.Builder builder = HeadBucketRequest.builder();
             consumer.accept(builder);
-            probedBucket.set(builder.build().bucket());
+            probedRequest.set(builder.build());
             return HeadBucketResponse.builder().build();
         });
 
@@ -40,7 +40,12 @@ class MinioHealthIndicatorTest {
         Health health = indicator.health();
         assertThat(health.getStatus()).isEqualTo(Status.UP);
         assertThat(health.getDetails()).containsEntry("bucket", "documind-documents");
-        assertThat(probedBucket.get()).isEqualTo("documind-documents");
+        HeadBucketRequest request = probedRequest.get();
+        assertThat(request).isNotNull();
+        assertThat(request.bucket()).isEqualTo("documind-documents");
+        assertThat(request.overrideConfiguration()).isPresent();
+        assertThat(request.overrideConfiguration().get().apiCallTimeout()).contains(Duration.ofSeconds(2));
+        assertThat(request.overrideConfiguration().get().apiCallAttemptTimeout()).contains(Duration.ofSeconds(1));
     }
 
     @Test
