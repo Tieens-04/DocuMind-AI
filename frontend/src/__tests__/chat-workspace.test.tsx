@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ChatPage from '@/app/(workspace)/chat/page';
+import { ChatMessageList } from '@/components/chat/chat-message-list';
 import { sanitizeMarkdownUrl } from '@/components/chat/markdown-content';
 import {
   ChatSessionsProvider,
@@ -10,7 +11,11 @@ import {
 } from '@/components/layout/chat-session-sidebar';
 import { resetTokenManagerForTests, setSessionTokens } from '@/lib/auth/token-manager';
 import type { Role, UserProfileResponse } from '@/lib/types/auth';
-import { REDACTED_ASSISTANT_CONTENT, SAFE_REFUSAL_MESSAGE } from '@/lib/types/chat';
+import {
+  REDACTED_ASSISTANT_CONTENT,
+  SAFE_REFUSAL_MESSAGE,
+  type ChatUiMessage,
+} from '@/lib/types/chat';
 
 const mockReplace = vi.fn();
 const mockPush = vi.fn();
@@ -770,6 +775,182 @@ describe('ChatPage workspace integration', () => {
       expect(screen.getByText(/Vui lòng thử lại sau 1 giây\./i)).toBeInTheDocument();
       expect(screen.getByRole('button', { name: 'Chờ 1s' })).toBeDisabled();
       expect(input).toHaveValue('Hỏi lúc bị 429 zero');
+    });
+  });
+
+  it('disables Retry buttons for stopped and error messages while rate-limited without locking history reload', () => {
+    const messages: ChatUiMessage[] = [
+      {
+        id: 'm-stopped',
+        role: 'ASSISTANT',
+        content: 'Nội dung dừng giữa chừng',
+        citations: [],
+        status: 'stopped',
+        sourceQuestion: 'Câu hỏi đã dừng',
+      },
+      {
+        id: 'm-error',
+        role: 'ASSISTANT',
+        content: '',
+        citations: [],
+        status: 'error',
+        errorMessage: 'Lỗi tạm thời',
+        retryable: true,
+        sourceQuestion: 'Câu hỏi bị lỗi',
+      },
+    ];
+
+    const noop = vi.fn();
+    const { rerender } = render(
+      <ChatMessageList
+        messages={messages}
+        isLoadingHistory={false}
+        historyError={null}
+        isStreaming={false}
+        isRateLimited={true}
+        onSelectStarter={noop}
+        onSelectCitation={noop}
+        onRetryMessage={noop}
+        onReloadHistory={noop}
+      />,
+    );
+
+    const disabledRetries = screen.getAllByRole('button', { name: /Gửi lại/i });
+    expect(disabledRetries).toHaveLength(2);
+    disabledRetries.forEach((btn) => expect(btn).toBeDisabled());
+
+    rerender(
+      <ChatMessageList
+        messages={messages}
+        isLoadingHistory={false}
+        historyError={null}
+        isStreaming={false}
+        isRateLimited={false}
+        onSelectStarter={noop}
+        onSelectCitation={noop}
+        onRetryMessage={noop}
+        onReloadHistory={noop}
+      />,
+    );
+
+    const enabledRetries = screen.getAllByRole('button', { name: /Gửi lại/i });
+    expect(enabledRetries).toHaveLength(2);
+    enabledRetries.forEach((btn) => expect(btn).toBeEnabled());
+
+    render(
+      <ChatMessageList
+        messages={[]}
+        isLoadingHistory={false}
+        historyError="Không thể tải lịch sử"
+        isStreaming={false}
+        isRateLimited={true}
+        onSelectStarter={noop}
+        onSelectCitation={noop}
+        onRetryMessage={noop}
+        onReloadHistory={noop}
+      />,
+    );
+
+    expect(screen.getByRole('button', { name: /Thử tải lại/i })).toBeEnabled();
+  });
+
+  it('locks stopped and error Retry buttons during 429 cooldown in ChatPage and re-enables after cooldown', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const sessionsController = buildSessionsController();
+    const encoder = new TextEncoder();
+    let streamAttempt = 0;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/api/v1/chat/stream')) {
+          streamAttempt += 1;
+          if (streamAttempt === 1) {
+            return new Response(
+              new ReadableStream<Uint8Array>({
+                start(controller) {
+                  controller.enqueue(
+                    encoder.encode('event: token\ndata: {"delta":"Một phần câu trả lời"}\n\n'),
+                  );
+                  init?.signal?.addEventListener('abort', () => {
+                    controller.error(new DOMException('Aborted', 'AbortError'));
+                  });
+                },
+              }),
+              { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+            );
+          }
+          if (streamAttempt === 2) {
+            return createSseResponse(
+              'event: error\ndata: {"errorCode":"LLM_UNAVAILABLE","message":"Lỗi kết nối LLM","provider":"groq","retryable":true}\n\n',
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              status: 429,
+              title: 'Too Many Requests',
+              detail: 'Rate limit exceeded',
+              errorCode: 'RATE_LIMIT_EXCEEDED',
+              retryAfterSeconds: 5,
+            }),
+            {
+              status: 429,
+              headers: {
+                'Content-Type': 'application/problem+json',
+                'Retry-After': '5',
+              },
+            },
+          );
+        }
+        return new Response('[]', { status: 200 });
+      }),
+    );
+
+    render(
+      <ChatSessionsProvider value={sessionsController}>
+        <ChatPage />
+      </ChatSessionsProvider>,
+    );
+
+    const input = screen.getByLabelText('Nhập câu hỏi cho trợ lý DocuMind AI');
+
+    await user.type(input, 'Câu hỏi dừng giữa chừng{Enter}');
+    await waitFor(() => {
+      expect(screen.getByText('Một phần câu trả lời')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Dừng sinh câu trả lời/i })).toBeInTheDocument();
+    });
+    await user.click(screen.getByRole('button', { name: /Dừng sinh câu trả lời/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Đã dừng sinh câu trả lời')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Gửi' })).toBeInTheDocument();
+    });
+
+    await user.type(input, 'Câu hỏi lỗi stream{Enter}');
+    await waitFor(() => {
+      expect(screen.getByText('Lỗi kết nối LLM')).toBeInTheDocument();
+      expect(screen.getAllByRole('button', { name: /Gửi lại/i })).toHaveLength(2);
+      expect(screen.getByRole('button', { name: 'Gửi' })).toBeInTheDocument();
+    });
+
+    await user.type(input, 'Câu hỏi chạm 429{Enter}');
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Chờ [45]s/ })).toBeDisabled();
+    });
+    const disabledRetryButtons = screen.getAllByRole('button', { name: /Gửi lại/i });
+    expect(disabledRetryButtons).toHaveLength(2);
+    disabledRetryButtons.forEach((btn) => expect(btn).toBeDisabled());
+
+    await act(async () => {
+      vi.advanceTimersByTime(5100);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Gửi' })).toBeEnabled();
+      const retryButtons = screen.getAllByRole('button', { name: /Gửi lại/i });
+      expect(retryButtons).toHaveLength(2);
+      retryButtons.forEach((btn) => expect(btn).toBeEnabled());
     });
   });
 });
