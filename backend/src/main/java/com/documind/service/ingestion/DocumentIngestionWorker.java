@@ -142,14 +142,14 @@ public class DocumentIngestionWorker {
                 permitAcquired = true;
             } catch (InterruptedException ex) {
                 Thread.currentThread().interrupt();
-                throw new IllegalStateException("Interrupted while waiting for document ingestion permit", ex);
+                log.warn(
+                    "Interrupted while waiting for document ingestion permit for documentId={} version={}; leaving document state unchanged for recovery",
+                    event.documentId(),
+                    event.version()
+                );
+                return;
             }
             runPipeline(event, startedAtNanos);
-        } catch (Exception ex) {
-            handleFailure(event, ex);
-        } catch (Error err) {
-            handleFailure(event, err);
-            throw err;
         } finally {
             if (permitAcquired) {
                 documentConcurrencySemaphore.release();
@@ -159,10 +159,21 @@ public class DocumentIngestionWorker {
     }
 
     private void runPipeline(DocumentUploadedEvent event, long startedAtNanos) {
-        Optional<DocumentIngestionContext> claimed = stateService.tryStartProcessing(
-            event.documentId(),
-            event.version()
-        );
+        Optional<DocumentIngestionContext> claimed;
+        try {
+            claimed = stateService.tryStartProcessing(
+                event.documentId(),
+                event.version()
+            );
+        } catch (Exception ex) {
+            log.error(
+                "Failed to claim PENDING documentId={} version={} before processing; leaving document state unchanged for recovery",
+                event.documentId(),
+                event.version(),
+                ex
+            );
+            return;
+        }
         if (claimed.isEmpty()) {
             log.debug(
                 "Skipping ingestion for documentId={} version={}: already claimed, superseded, or deleted",
@@ -173,42 +184,49 @@ public class DocumentIngestionWorker {
         }
 
         DocumentIngestionContext context = claimed.get();
-        List<Document> chunks = extractAndChunk(context);
+        try {
+            List<Document> chunks = extractAndChunk(context);
 
-        int batchSize = properties.worker().batchSize();
-        for (int start = 0; start < chunks.size(); start += batchSize) {
-            if (!stateService.isActiveProcessingVersion(context.documentId(), context.docVersion())) {
-                stateService.purgeVersionChunks(context.documentId(), context.docVersion());
-                log.info(
-                    "Aborting remaining embedding batches for documentId={} version={}: no longer active in PROCESSING",
-                    context.documentId(),
-                    context.docVersion()
-                );
-                return;
+            int batchSize = properties.worker().batchSize();
+            for (int start = 0; start < chunks.size(); start += batchSize) {
+                if (!stateService.isActiveProcessingVersion(context.documentId(), context.docVersion())) {
+                    stateService.purgeVersionChunks(context.documentId(), context.docVersion());
+                    log.info(
+                        "Aborting remaining embedding batches for documentId={} version={}: no longer active in PROCESSING",
+                        context.documentId(),
+                        context.docVersion()
+                    );
+                    return;
+                }
+                int end = Math.min(start + batchSize, chunks.size());
+                batchEmbeddingService.embedAndStoreBatch(chunks.subList(start, end));
             }
-            int end = Math.min(start + batchSize, chunks.size());
-            batchEmbeddingService.embedAndStoreBatch(chunks.subList(start, end));
-        }
 
-        boolean completed = stateService.markCompleted(context, chunks.size());
-        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAtNanos);
-        if (completed) {
-            log.info(
-                "Completed async ingestion for documentId={} version={} chunks={} elapsedMs={} thread={} virtual={}",
-                context.documentId(),
-                context.docVersion(),
-                chunks.size(),
-                elapsedMs,
-                Thread.currentThread().getName(),
-                Thread.currentThread().isVirtual()
-            );
-        } else {
-            log.info(
-                "Document {} version={} was deleted or superseded before completion commit (elapsedMs={})",
-                context.documentId(),
-                context.docVersion(),
-                elapsedMs
-            );
+            boolean completed = stateService.markCompleted(context, chunks.size());
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAtNanos);
+            if (completed) {
+                log.info(
+                    "Completed async ingestion for documentId={} version={} chunks={} elapsedMs={} thread={} virtual={}",
+                    context.documentId(),
+                    context.docVersion(),
+                    chunks.size(),
+                    elapsedMs,
+                    Thread.currentThread().getName(),
+                    Thread.currentThread().isVirtual()
+                );
+            } else {
+                log.info(
+                    "Document {} version={} was deleted or superseded before completion commit (elapsedMs={})",
+                    context.documentId(),
+                    context.docVersion(),
+                    elapsedMs
+                );
+            }
+        } catch (Exception ex) {
+            handleFailure(event, ex);
+        } catch (Error err) {
+            handleFailure(event, err);
+            throw err;
         }
     }
 
