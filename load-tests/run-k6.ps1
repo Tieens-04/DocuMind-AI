@@ -1,5 +1,5 @@
-# Recommended Docker Compose env when running against profile `loadtest`:
-#   $env:SPRING_PROFILES_ACTIVE="dev,loadtest"; $env:REDIS_TIMEOUT="1500ms"; $env:RAG_SSE_TIMEOUT="90s"
+# Recommended Docker Compose env when running against profile `loadtest` (`application-loadtest.yml` sets `1500ms` Redis & `90s` SSE automatically):
+#   $env:SPRING_PROFILES_ACTIVE="dev,loadtest"
 param(
     [ValidateSet("mixed", "live")]
     [string]$Mode = "mixed",

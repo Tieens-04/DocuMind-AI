@@ -165,12 +165,14 @@ class TypedSseChatStreamingIntegrationTest {
     @Autowired(required = false)
     private AuditLogService auditLogService;
 
-    private final HttpClient httpClient = HttpClient.newBuilder()
-        .connectTimeout(Duration.ofSeconds(5))
-        .build();
+    private HttpClient httpClient;
 
     @BeforeEach
     void setUp() throws InterruptedException {
+        httpClient = HttpClient.newBuilder()
+            .version(HttpClient.Version.HTTP_1_1)
+            .connectTimeout(Duration.ofSeconds(5))
+            .build();
         if (auditLogService != null) {
             auditLogService.awaitPendingWrites(Duration.ofSeconds(5));
         }
@@ -189,19 +191,26 @@ class TypedSseChatStreamingIntegrationTest {
 
     @AfterEach
     void tearDown() throws InterruptedException {
-        groqModel.reset();
-        geminiModel.reset();
-        if (auditLogService != null) {
-            auditLogService.awaitPendingWrites(Duration.ofSeconds(5));
+        try {
+            groqModel.reset();
+            geminiModel.reset();
+            if (auditLogService != null) {
+                auditLogService.awaitPendingWrites(Duration.ofSeconds(5));
+            }
+            AbstractIntegrationTest.cleanSharedInfrastructure(
+                jdbcTemplate,
+                stringRedisTemplate,
+                s3Client,
+                storageProperties.bucket(),
+                null,
+                Duration.ofSeconds(15)
+            );
+        } finally {
+            if (httpClient != null) {
+                httpClient.shutdownNow();
+                httpClient = null;
+            }
         }
-        AbstractIntegrationTest.cleanSharedInfrastructure(
-            jdbcTemplate,
-            stringRedisTemplate,
-            s3Client,
-            storageProperties.bucket(),
-            null,
-            Duration.ofSeconds(15)
-        );
     }
 
     @Test
@@ -224,39 +233,41 @@ class TypedSseChatStreamingIntegrationTest {
             Map.of("question", "Nhân viên chính thức được nghỉ phép năm bao nhiêu ngày?")
         );
 
-        assertThat(response.statusCode()).isEqualTo(200);
-        assertThat(response.headers().firstValue(HttpHeaders.CONTENT_TYPE).orElse(""))
-            .contains("text/event-stream")
-            .containsIgnoringCase("UTF-8");
-        assertThat(response.headers().firstValue(HttpHeaders.CACHE_CONTROL).orElse(""))
-            .contains("no-cache");
-        assertThat(response.headers().firstValue("X-Accel-Buffering").orElse(""))
-            .isEqualTo("no");
-
         List<SseFrame> frames = new ArrayList<>();
         long citationsArrivalMs;
         long firstTokenArrivalMs;
 
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(response.body(), StandardCharsets.UTF_8))) {
-            // 1. Citations frame MUST flush immediately (< 500ms) even while LLM firstTokenGate is still held
-            SseFrame citationsFrame = readNextSseFrame(reader);
-            citationsArrivalMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - requestStartNanos);
-            assertThat(citationsFrame).isNotNull();
-            assertThat(citationsFrame.event()).isEqualTo("citations");
-            frames.add(citationsFrame);
+        try (InputStream body = response.body()) {
+            assertThat(response.statusCode()).isEqualTo(200);
+            assertThat(response.headers().firstValue(HttpHeaders.CONTENT_TYPE).orElse(""))
+                .contains("text/event-stream")
+                .containsIgnoringCase("UTF-8");
+            assertThat(response.headers().firstValue(HttpHeaders.CACHE_CONTROL).orElse(""))
+                .contains("no-cache");
+            assertThat(response.headers().firstValue("X-Accel-Buffering").orElse(""))
+                .isEqualTo("no");
 
-            // Release LLM streaming after proving citations arrived before any LLM token was generated
-            firstTokenGate.countDown();
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(body, StandardCharsets.UTF_8))) {
+                // 1. Citations frame MUST flush immediately (< 500ms) even while LLM firstTokenGate is still held
+                SseFrame citationsFrame = readNextSseFrame(reader);
+                citationsArrivalMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - requestStartNanos);
+                assertThat(citationsFrame).isNotNull();
+                assertThat(citationsFrame.event()).isEqualTo("citations");
+                frames.add(citationsFrame);
 
-            SseFrame firstTokenFrame = readNextSseFrame(reader);
-            firstTokenArrivalMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - requestStartNanos);
-            assertThat(firstTokenFrame).isNotNull();
-            assertThat(firstTokenFrame.event()).isEqualTo("token");
-            frames.add(firstTokenFrame);
+                // Release LLM streaming after proving citations arrived before any LLM token was generated
+                firstTokenGate.countDown();
 
-            SseFrame next;
-            while ((next = readNextSseFrame(reader)) != null) {
-                frames.add(next);
+                SseFrame firstTokenFrame = readNextSseFrame(reader);
+                firstTokenArrivalMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - requestStartNanos);
+                assertThat(firstTokenFrame).isNotNull();
+                assertThat(firstTokenFrame.event()).isEqualTo("token");
+                frames.add(firstTokenFrame);
+
+                SseFrame next;
+                while ((next = readNextSseFrame(reader)) != null) {
+                    frames.add(next);
+                }
             }
         }
 
@@ -494,20 +505,22 @@ class TypedSseChatStreamingIntegrationTest {
             salesEmployeeJwt,
             Map.of("question", "Thời gian thử việc tối đa bao nhiêu ngày?")
         );
-        assertThat(response.statusCode()).isEqualTo(200);
+        try (InputStream body = response.body()) {
+            assertThat(response.statusCode()).isEqualTo(200);
 
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(response.body(), StandardCharsets.UTF_8))) {
-            SseFrame citations = readNextSseFrame(reader);
-            assertThat(citations).isNotNull();
-            assertThat(citations.event()).isEqualTo("citations");
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(body, StandardCharsets.UTF_8))) {
+                SseFrame citations = readNextSseFrame(reader);
+                assertThat(citations).isNotNull();
+                assertThat(citations.event()).isEqualTo("citations");
 
-            assertThat(disconnectStream.subscribedLatch().await(5, TimeUnit.SECONDS)).isTrue();
-            disconnectStream.sink().tryEmitNext(new ChatResponse(List.of(new Generation(new AssistantMessage("Đoạn 1 ")))));
+                assertThat(disconnectStream.subscribedLatch().await(5, TimeUnit.SECONDS)).isTrue();
+                disconnectStream.sink().tryEmitNext(new ChatResponse(List.of(new Generation(new AssistantMessage("Đoạn 1 ")))));
 
-            SseFrame firstToken = readNextSseFrame(reader);
-            assertThat(firstToken).isNotNull();
-            assertThat(firstToken.event()).isEqualTo("token");
-            // Client aborts stream mid-response (equivalent to browser AbortController.abort())
+                SseFrame firstToken = readNextSseFrame(reader);
+                assertThat(firstToken).isNotNull();
+                assertThat(firstToken.event()).isEqualTo("token");
+                // Client aborts stream mid-response (equivalent to browser AbortController.abort())
+            }
         }
 
         // Push subsequent chunks so Tomcat detects the broken client socket immediately
@@ -593,12 +606,14 @@ class TypedSseChatStreamingIntegrationTest {
 
     private List<SseFrame> collectAllSseFrames(String bearerToken, Map<String, Object> body) throws Exception {
         HttpResponse<InputStream> response = openSseRequest(bearerToken, body);
-        assertThat(response.statusCode()).isEqualTo(200);
         List<SseFrame> frames = new ArrayList<>();
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(response.body(), StandardCharsets.UTF_8))) {
-            SseFrame frame;
-            while ((frame = readNextSseFrame(reader)) != null) {
-                frames.add(frame);
+        try (InputStream responseBody = response.body()) {
+            assertThat(response.statusCode()).isEqualTo(200);
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(responseBody, StandardCharsets.UTF_8))) {
+                SseFrame frame;
+                while ((frame = readNextSseFrame(reader)) != null) {
+                    frames.add(frame);
+                }
             }
         }
         return frames;

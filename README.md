@@ -126,7 +126,7 @@ sequenceDiagram
 3. **Download-Gated Inline Document Previews:**
    `MinioBucketPolicyEnforcer` clears any public bucket policy at startup. Citation links point to `GET /api/v1/documents/{id}/content?token=...` signed with domain-separated HMAC-SHA256 tokens (`DocumentPreviewTokenService`) that re-verify JWT session revocation and live document ACLs at download time.
 4. **Post-RBAC Rate Limiting & Fail-Closed Production Posture:**
-   Bucket4j + Lettuce Redis enforce per-role quotas (`15/30/60` chat/min, `5/10` upload/min, `10/60` login/min) serialized via `1024`-stripe bounded `tryLock`. `ProdSecurityStartupValidator` fails startup if `prod` uses default secrets, `dev` fallback (`dev-caller-fallback.enabled: false`), or insecure CORS; `application-prod.yml` disables Flyway `db/seed` and Swagger UI (`/v3/api-docs`, `/swagger-ui/**` return `401`).
+   Bucket4j + Lettuce Redis enforce per-role quotas (`15/30/60` chat/min, `5/10` upload/min, `10/60` login/min, `60/ip` refresh/min) serialized via `1024`-stripe bounded `tryLock`. `ProdSecurityStartupValidator` fails startup if `prod` uses default secrets, `dev` fallback (`dev-caller-fallback.enabled: false`), or insecure CORS; `application-prod.yml` disables Flyway `db/seed` and Swagger UI (`/v3/api-docs`, `/swagger-ui/**` return `401`).
 
 ---
 
@@ -298,4 +298,4 @@ cd ..\load-tests
 Every push to `main` and pull request runs three parallel jobs:
 1. **`security-hygiene`**: Gitleaks full-history secret scan + repository baseline checks (`dev-caller-fallback.enabled: false`, `include-stacktrace: never`, `NEXT_PUBLIC_DEMO_ACCOUNTS=false`, `mc anonymous set none`, `127.0.0.1` host bindings).
 2. **`backend-verify`**: Java 21 `./mvnw -B verify` with Testcontainers and JaCoCo `>= 75%` bundle & 13-package enforcement.
-3. **`frontend-verify`**: Node 20 `npm ci`, ESLint, `tsc --noEmit`, Vitest suite, and fail-closed production Next.js build.
+3. **`frontend-verify`**: Node 20 `npm ci`, `node --test scripts/demo-scripts.test.mjs`, ESLint, `tsc --noEmit`, Vitest suite, and fail-closed production Next.js build.

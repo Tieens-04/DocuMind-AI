@@ -34,6 +34,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -385,6 +386,126 @@ class DocumentIngestionWorkerTest {
             "[INGESTION_ERROR] Unexpected error while processing document."
         );
         verify(stateService, never()).markCompleted(any(), anyInt());
+    }
+
+    @Test
+    void leavesDocumentUnchangedAndRestoresInterruptFlagWhenInterruptedWaitingForPermit() throws Exception {
+        IngestionProperties singlePermitProps = new IngestionProperties(
+            IngestionProperties.ExtractionProperties.defaults(),
+            IngestionProperties.ChunkingProperties.defaults(),
+            new IngestionProperties.WorkerProperties(
+                true,
+                1,
+                50,
+                10,
+                3,
+                Duration.ofMillis(10),
+                2.0d,
+                Duration.ofMillis(50),
+                Duration.ofMinutes(15)
+            )
+        );
+
+        UUID docId1 = UUID.randomUUID();
+        UUID docId2 = UUID.randomUUID();
+        UUID deptId = UUID.randomUUID();
+        DocumentUploadedEvent event1 = sampleEvent(docId1, deptId, AccessLevel.DEPARTMENT);
+        DocumentUploadedEvent event2 = sampleEvent(docId2, deptId, AccessLevel.DEPARTMENT);
+        DocumentIngestionContext ctx1 = sampleContext(event1);
+
+        DocumentIngestionStateService stateService = mock(DocumentIngestionStateService.class);
+        ChunkBatchEmbeddingService batchService = mock(ChunkBatchEmbeddingService.class);
+        SmartChunkingService chunkingService = mock(SmartChunkingService.class);
+
+        CountDownLatch permitHeld = new CountDownLatch(1);
+        CountDownLatch releaseGate = new CountDownLatch(1);
+        List<ExtractedSegment> segments = List.of(new ExtractedSegment("Nội dung", null, null));
+        List<Document> chunks = generateChunks(2);
+
+        when(stateService.tryStartProcessing(docId1, 1)).thenReturn(Optional.of(ctx1));
+        when(batchService.extractWithRetry(ctx1)).thenAnswer(inv -> {
+            permitHeld.countDown();
+            assertThat(releaseGate.await(5, TimeUnit.SECONDS)).isTrue();
+            return segments;
+        });
+        when(chunkingService.chunk(ctx1, segments)).thenReturn(chunks);
+        when(stateService.isActiveProcessingVersion(docId1, 1)).thenReturn(true);
+        when(stateService.markCompleted(ctx1, 2)).thenReturn(true);
+
+        DocumentIngestionWorker worker = new DocumentIngestionWorker(
+            stateService,
+            batchService,
+            chunkingService,
+            singlePermitProps
+        );
+
+        Thread holderThread = new Thread(() -> worker.onDocumentUploaded(event1), "permit-holder");
+        holderThread.start();
+        assertThat(permitHeld.await(3, TimeUnit.SECONDS)).isTrue();
+
+        AtomicBoolean interruptedAfterReturn = new AtomicBoolean(false);
+        Thread queuedThread = new Thread(() -> {
+            worker.onDocumentUploaded(event2);
+            interruptedAfterReturn.set(Thread.currentThread().isInterrupted());
+        }, "queued-worker");
+        queuedThread.start();
+
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+        while (System.nanoTime() < deadline
+            && (worker.activeWorkerCount() < 2 || queuedThread.getState() != Thread.State.WAITING)) {
+            Thread.sleep(10L);
+        }
+        assertThat(worker.activeWorkerCount()).isEqualTo(2);
+        assertThat(queuedThread.getState()).isEqualTo(Thread.State.WAITING);
+
+        queuedThread.interrupt();
+        queuedThread.join(5_000L);
+
+        assertThat(queuedThread.isAlive()).isFalse();
+        assertThat(interruptedAfterReturn.get()).isTrue();
+        verify(stateService, never()).tryStartProcessing(docId2, 1);
+        verify(stateService, never()).markFailed(any(), anyInt(), anyString());
+
+        releaseGate.countDown();
+        holderThread.join(5_000L);
+        assertThat(holderThread.isAlive()).isFalse();
+        assertThat(worker.activeWorkerCount()).isZero();
+    }
+
+    @Test
+    void leavesDocumentUnchangedWhenClaimFailsBeforeProcessingStarts() {
+        UUID docId1 = UUID.randomUUID();
+        UUID docId2 = UUID.randomUUID();
+        UUID deptId = UUID.randomUUID();
+        DocumentUploadedEvent event1 = sampleEvent(docId1, deptId, AccessLevel.DEPARTMENT);
+        DocumentUploadedEvent event2 = sampleEvent(docId2, deptId, AccessLevel.DEPARTMENT);
+
+        DocumentIngestionStateService stateService = mock(DocumentIngestionStateService.class);
+        ChunkBatchEmbeddingService batchService = mock(ChunkBatchEmbeddingService.class);
+        SmartChunkingService chunkingService = mock(SmartChunkingService.class);
+
+        when(stateService.tryStartProcessing(docId1, 1))
+            .thenThrow(new RuntimeException("transient DB pool exhaustion"));
+        when(stateService.tryStartProcessing(docId2, 1))
+            .thenThrow(new AssertionError("pre-claim jvm error"));
+
+        DocumentIngestionWorker worker = new DocumentIngestionWorker(
+            stateService,
+            batchService,
+            chunkingService,
+            workerProperties(50)
+        );
+
+        assertThatCode(() -> worker.onDocumentUploaded(event1)).doesNotThrowAnyException();
+        verify(stateService, never()).markFailed(any(), anyInt(), anyString());
+        verify(stateService, never()).markCompleted(any(), anyInt());
+        verifyNoInteractions(batchService, chunkingService);
+        assertThat(worker.activeWorkerCount()).isZero();
+
+        assertThatThrownBy(() -> worker.onDocumentUploaded(event2))
+            .isInstanceOf(AssertionError.class);
+        verify(stateService, never()).markFailed(any(), anyInt(), anyString());
+        assertThat(worker.activeWorkerCount()).isZero();
     }
 
     @Test

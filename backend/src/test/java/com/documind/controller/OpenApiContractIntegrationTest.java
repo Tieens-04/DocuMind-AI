@@ -139,8 +139,11 @@ class OpenApiContractIntegrationTest extends AbstractIntegrationTest {
             .isEqualTo("DUPLICATE_DOCUMENT");
 
         JsonNode createAdminUserOp = paths.path("/api/v1/admin/users").path("post");
+        assertThat(createAdminUserOp.at("/responses/404/content/application~1problem+json/example/errorCode").asText())
+            .isEqualTo("RESOURCE_NOT_FOUND");
         assertThat(createAdminUserOp.at("/responses/409/content/application~1problem+json/example/errorCode").asText())
             .isEqualTo("DUPLICATE_EMAIL");
+        assertThat(paths.path("/api/v1/admin/users").path("get").at("/responses/404").isMissingNode()).isTrue();
 
         JsonNode loginSchema = schemas.path("LoginRequest").path("properties");
         assertThat(loginSchema.at("/email/example").asText()).isEqualTo("manager.hr@documind.ai");

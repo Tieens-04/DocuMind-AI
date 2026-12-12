@@ -4,12 +4,23 @@ import org.springframework.boot.actuate.autoconfigure.health.ConditionalOnEnable
 import org.springframework.boot.actuate.health.Health;
 import org.springframework.boot.actuate.health.HealthIndicator;
 import org.springframework.stereotype.Component;
+import software.amazon.awssdk.awscore.AwsRequestOverrideConfiguration;
 import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.services.s3.S3Client;
+
+import java.time.Duration;
 
 @Component("minio")
 @ConditionalOnEnabledHealthIndicator("minio")
 public class MinioHealthIndicator implements HealthIndicator {
+
+    private static final Duration HEALTH_API_TIMEOUT = Duration.ofSeconds(2);
+    private static final Duration HEALTH_ATTEMPT_TIMEOUT = Duration.ofSeconds(1);
+    private static final AwsRequestOverrideConfiguration HEALTH_TIMEOUT_OVERRIDE =
+        AwsRequestOverrideConfiguration.builder()
+            .apiCallTimeout(HEALTH_API_TIMEOUT)
+            .apiCallAttemptTimeout(HEALTH_ATTEMPT_TIMEOUT)
+            .build();
 
     private final S3Client s3Client;
     private final StorageProperties storageProperties;
@@ -23,7 +34,7 @@ public class MinioHealthIndicator implements HealthIndicator {
     public Health health() {
         String bucket = storageProperties.bucket();
         try {
-            s3Client.headBucket(builder -> builder.bucket(bucket));
+            s3Client.headBucket(builder -> builder.bucket(bucket).overrideConfiguration(HEALTH_TIMEOUT_OVERRIDE));
             return Health.up()
                 .withDetail("bucket", bucket)
                 .build();

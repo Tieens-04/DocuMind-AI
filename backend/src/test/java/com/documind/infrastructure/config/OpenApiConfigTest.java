@@ -124,8 +124,10 @@ class OpenApiConfigTest {
 
         Operation adminUsersGetOp = openApi.getPaths().get("/api/v1/admin/users").getGet();
         assertThat(adminUsersGetOp.getResponses()).containsKeys("400", "401", "403", "503");
+        assertThat(adminUsersGetOp.getResponses()).doesNotContainKey("404");
         assertThat(adminUsersGetOp.getResponses().get("403").getContent().get("application/problem+json").getSchema().get$ref())
             .isEqualTo("#/components/schemas/ProblemDetail");
+        assertProblemErrorCode(openApi.getPaths().get("/api/v1/admin/users").getPost(), "404", "RESOURCE_NOT_FOUND");
         assertProblemErrorCode(openApi.getPaths().get("/api/v1/admin/users").getPost(), "409", "DUPLICATE_EMAIL");
         assertProblemErrorCode(openApi.getPaths().get("/api/v1/admin/departments").getPost(), "409", "DUPLICATE_DEPARTMENT_CODE");
 
