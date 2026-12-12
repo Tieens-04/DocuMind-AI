@@ -1081,4 +1081,332 @@ describe('DocumentsPage workspace integration', () => {
     expect(windowC.location.replace).not.toHaveBeenCalled();
     expect(toastErrorSpy).not.toHaveBeenCalled();
   });
+
+  it('caps page-0 rows at 100 and reveals pagination on 100 -> 101 optimistic upload', async () => {
+    const initialDocs = Array.from({ length: 100 }, (_, index) =>
+      buildDoc({
+        id: `doc-${index + 1}`,
+        originalName: `Tài liệu ${index + 1}.pdf`,
+      }),
+    );
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            items: initialDocs,
+            page: 0,
+            size: 100,
+            totalElements: 100,
+            totalPages: 1,
+          }),
+          { status: 200 },
+        ),
+      ),
+    );
+
+    const xhrCalls = installMockXhr(() => {});
+    render(<DocumentsPage />);
+
+    expect(await screen.findByText('Tài liệu 1.pdf')).toBeInTheDocument();
+    expect(screen.getByText('Danh sách tài liệu (100)')).toBeInTheDocument();
+    const tableRegion = screen.getByRole('region', { name: 'Danh sách tài liệu' });
+    expect(tableRegion.querySelectorAll('tbody tr')).toHaveLength(100);
+    expect(screen.queryByText(/Trang 1 \//i)).not.toBeInTheDocument();
+
+    const fileInput = screen.getByLabelText('Chọn tệp tải lên');
+    fireEvent.change(fileInput, {
+      target: { files: [new File(['new-doc'], 'moi-nhat.pdf', { type: 'application/pdf' })] },
+    });
+
+    await waitFor(() => {
+      expect(xhrCalls).toHaveLength(1);
+    });
+
+    act(() => {
+      xhrCalls[0].respond(
+        202,
+        buildDoc({
+          id: 'doc-101',
+          originalName: 'moi-nhat.pdf',
+          status: 'COMPLETED',
+        }),
+      );
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('Danh sách tài liệu (101)')).toBeInTheDocument();
+      expect(screen.getByText('Trang 1 / 2')).toBeInTheDocument();
+    });
+
+    const rows = tableRegion.querySelectorAll('tbody tr');
+    expect(rows).toHaveLength(100);
+    expect(within(rows[0] as HTMLElement).getByText('moi-nhat.pdf')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Sau' })).toBeEnabled();
+  });
+
+  it('updates totalElements and totalPages when uploading on page > 0 without prepending into page > 0 rows', async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        const isPage1 = url.includes('page=1');
+        return new Response(
+          JSON.stringify({
+            items: [
+              buildDoc({
+                id: isPage1 ? 'doc-p1-only' : 'doc-p0-only',
+                originalName: isPage1 ? 'Trang2.pdf' : 'Trang1.pdf',
+              }),
+            ],
+            page: isPage1 ? 1 : 0,
+            size: 100,
+            totalElements: 200,
+            totalPages: 2,
+          }),
+          { status: 200 },
+        );
+      }),
+    );
+
+    const xhrCalls = installMockXhr(() => {});
+    render(<DocumentsPage />);
+
+    expect(await screen.findByText('Trang1.pdf')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Sau' }));
+
+    expect(await screen.findByText('Trang2.pdf')).toBeInTheDocument();
+    expect(screen.getByText('Trang 2 / 2')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Sau' })).toBeDisabled();
+
+    const fileInput = screen.getByLabelText('Chọn tệp tải lên');
+    fireEvent.change(fileInput, {
+      target: {
+        files: [new File(['p2-upload'], 'upload-khi-o-trang-2.pdf', { type: 'application/pdf' })],
+      },
+    });
+
+    await waitFor(() => {
+      expect(xhrCalls).toHaveLength(1);
+    });
+
+    act(() => {
+      xhrCalls[0].respond(
+        202,
+        buildDoc({
+          id: 'doc-201',
+          originalName: 'upload-khi-o-trang-2.pdf',
+          status: 'COMPLETED',
+        }),
+      );
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('Danh sách tài liệu (201)')).toBeInTheDocument();
+      expect(screen.getByText('Trang 2 / 3')).toBeInTheDocument();
+    });
+
+    const tableRegion = screen.getByRole('region', { name: 'Danh sách tài liệu' });
+    expect(within(tableRegion).queryByText('upload-khi-o-trang-2.pdf')).not.toBeInTheDocument();
+    expect(within(tableRegion).getByText('Trang2.pdf')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Sau' })).toBeEnabled();
+  });
+
+  it('hides pagination immediately when deleting across 101 -> 100 boundary', async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/api/v1/documents/doc-del') && init?.method === 'DELETE') {
+          return new Response(null, { status: 204 });
+        }
+        return new Response(
+          JSON.stringify({
+            items: [buildDoc({ id: 'doc-del', originalName: 'Can xoa.pdf' })],
+            page: 0,
+            size: 100,
+            totalElements: 101,
+            totalPages: 2,
+          }),
+          { status: 200 },
+        );
+      }),
+    );
+
+    render(<DocumentsPage />);
+
+    expect(await screen.findByText('Can xoa.pdf')).toBeInTheDocument();
+    expect(screen.getByText('Trang 1 / 2')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Sau' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Xóa Can xoa.pdf' }));
+    const deleteDialog = await screen.findByRole('dialog');
+    await user.click(within(deleteDialog).getByRole('button', { name: 'Xóa vĩnh viễn' }));
+
+    await waitFor(() => {
+      expect(screen.queryByText('Can xoa.pdf')).not.toBeInTheDocument();
+      expect(screen.getByText('Danh sách tài liệu (100)')).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/Trang 1 \/ 2/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Sau' })).not.toBeInTheDocument();
+  });
+
+  it('steps back to page 0 and clears pagination when page > 0 empties via 404 poll eviction', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    let hasEvicted = false;
+    const requestedUrls: string[] = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        if (url.includes('/api/v1/documents/doc-p1-gone/status')) {
+          hasEvicted = true;
+          return new Response(
+            JSON.stringify({ status: 404, errorCode: 'RESOURCE_NOT_FOUND', detail: 'Not found' }),
+            { status: 404 },
+          );
+        }
+        if (url.includes('page=1')) {
+          return new Response(
+            JSON.stringify({
+              items: [
+                buildDoc({
+                  id: 'doc-p1-gone',
+                  originalName: 'Sap bi xoa.pdf',
+                  status: 'PENDING',
+                  chunkCount: 0,
+                }),
+              ],
+              page: 1,
+              size: 100,
+              totalElements: 101,
+              totalPages: 2,
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            items: [buildDoc({ id: 'doc-p0-ok', originalName: 'Trang 1 polling.pdf' })],
+            page: 0,
+            size: 100,
+            totalElements: hasEvicted ? 100 : 101,
+            totalPages: hasEvicted ? 1 : 2,
+          }),
+          { status: 200 },
+        );
+      }),
+    );
+
+    render(<DocumentsPage />);
+
+    expect(await screen.findByText('Trang 1 polling.pdf')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Sau' }));
+
+    expect(await screen.findByText('Sap bi xoa.pdf')).toBeInTheDocument();
+    expect(screen.getByText('Trang 2 / 2')).toBeInTheDocument();
+
+    const callsBeforePoll = requestedUrls.length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2550);
+    });
+
+    await waitFor(() => {
+      expect(requestedUrls.slice(callsBeforePoll).some((u) => u.includes('page=0'))).toBe(true);
+      expect(screen.queryByText('Sap bi xoa.pdf')).not.toBeInTheDocument();
+      expect(screen.getByText('Trang 1 polling.pdf')).toBeInTheDocument();
+      expect(screen.getByText('Danh sách tài liệu (100)')).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/Trang \d+ \/ \d+/i)).not.toBeInTheDocument();
+  });
+
+  it('steps back to page 0 and clears pagination when page > 0 empties via edit filter-out', async () => {
+    const user = userEvent.setup();
+    let hasEdited = false;
+    const requestedUrls: string[] = [];
+    const editDoc = buildDoc({
+      id: 'doc-p1-edit',
+      originalName: 'Sua quyen.pdf',
+      accessLevel: 'DEPARTMENT',
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        if (url.endsWith('/api/v1/documents/doc-p1-edit') && init?.method === 'PATCH') {
+          hasEdited = true;
+          return new Response(
+            JSON.stringify({
+              ...editDoc,
+              accessLevel: 'PUBLIC',
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('page=1')) {
+          return new Response(
+            JSON.stringify({
+              items: [editDoc],
+              page: 1,
+              size: 100,
+              totalElements: 101,
+              totalPages: 2,
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            items: [
+              buildDoc({
+                id: 'doc-p0-dept',
+                originalName: 'Tai lieu phong ban.pdf',
+                accessLevel: 'DEPARTMENT',
+              }),
+            ],
+            page: 0,
+            size: 100,
+            totalElements: hasEdited ? 100 : 101,
+            totalPages: hasEdited ? 1 : 2,
+          }),
+          { status: 200 },
+        );
+      }),
+    );
+
+    render(<DocumentsPage />);
+
+    expect(await screen.findByText('Tai lieu phong ban.pdf')).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText('Lọc theo mức quyền'), 'DEPARTMENT');
+    await user.click(screen.getByRole('button', { name: 'Sau' }));
+
+    expect(await screen.findByText('Sua quyen.pdf')).toBeInTheDocument();
+    expect(screen.getByText('Trang 2 / 2')).toBeInTheDocument();
+
+    const callsBeforeEdit = requestedUrls.length;
+    await user.click(screen.getByRole('button', { name: 'Sửa thông tin Sua quyen.pdf' }));
+    const editDialog = await screen.findByRole('dialog');
+    await user.selectOptions(within(editDialog).getByLabelText('Mức quyền truy cập'), 'PUBLIC');
+    await user.click(within(editDialog).getByRole('button', { name: 'Lưu thay đổi' }));
+
+    await waitFor(() => {
+      expect(
+        requestedUrls
+          .slice(callsBeforeEdit)
+          .some((u) => u.includes('page=0') && u.includes('accessLevel=DEPARTMENT')),
+      ).toBe(true);
+      expect(screen.queryByText('Sua quyen.pdf')).not.toBeInTheDocument();
+      expect(screen.getByText('Tai lieu phong ban.pdf')).toBeInTheDocument();
+      expect(screen.getByText('Danh sách tài liệu (100)')).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/Trang \d+ \/ \d+/i)).not.toBeInTheDocument();
+  });
 });

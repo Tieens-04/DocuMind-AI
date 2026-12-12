@@ -37,8 +37,8 @@ export default function DocumentsPage() {
 
   const [documents, setDocuments] = useState<DocumentResponse[]>([]);
   const [page, setPage] = useState(0);
-  const [totalPages, setTotalPages] = useState(0);
   const [totalElements, setTotalElements] = useState(0);
+  const totalPages = Math.ceil(totalElements / DEFAULT_DOCUMENT_PAGE_SIZE);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -156,7 +156,6 @@ export default function DocumentsPage() {
         return;
       }
       updateDocuments(() => result.items);
-      setTotalPages(result.totalPages);
       setTotalElements(result.totalElements);
     } catch (error) {
       if (controller.signal.aborted || seq !== listSeqRef.current) {
@@ -280,6 +279,9 @@ export default function DocumentsPage() {
               const evictedCount = prevList.length - nextList.length;
               if (evictedCount > 0) {
                 setTotalElements((count) => Math.max(0, count - evictedCount));
+                if (nextList.length === 0 && page > 0) {
+                  setPage((p) => Math.max(0, p - 1));
+                }
               }
             }
           }
@@ -303,7 +305,6 @@ export default function DocumentsPage() {
             const prevList = documentsRef.current;
             updateDocuments(() => res.items);
             notifyTransitions(prevList, res.items);
-            setTotalPages(res.totalPages);
             setTotalElements(res.totalElements);
           }
         }
@@ -373,8 +374,22 @@ export default function DocumentsPage() {
     (uploaded: DocumentResponse) => {
       mutationSeqRef.current += 1;
       toast.success(`Đã tiếp nhận "${uploaded.originalName}" để nạp vào kho tri thức.`);
-      if (matchesActiveServerFilters(uploaded) && page === 0) {
-        updateDocuments((prev) => [uploaded, ...prev.filter((item) => item.id !== uploaded.id)]);
+      if (!matchesActiveServerFilters(uploaded)) {
+        return;
+      }
+      if (page === 0) {
+        let alreadyPresent = false;
+        updateDocuments((prev) => {
+          alreadyPresent = prev.some((item) => item.id === uploaded.id);
+          return [uploaded, ...prev.filter((item) => item.id !== uploaded.id)].slice(
+            0,
+            DEFAULT_DOCUMENT_PAGE_SIZE,
+          );
+        });
+        if (!alreadyPresent) {
+          setTotalElements((prev) => prev + 1);
+        }
+      } else {
         setTotalElements((prev) => prev + 1);
       }
     },
@@ -395,31 +410,41 @@ export default function DocumentsPage() {
       mutationSeqRef.current += 1;
       toast.success(`Đã cập nhật thông tin "${updated.originalName}".`);
       let removed = false;
+      let shouldStepBack = false;
       updateDocuments((prev) => {
         if (!matchesActiveServerFilters(updated)) {
-          removed = prev.some((item) => item.id === updated.id);
-          return prev.filter((item) => item.id !== updated.id);
+          const next = prev.filter((item) => item.id !== updated.id);
+          removed = next.length < prev.length;
+          shouldStepBack = removed && next.length === 0 && page > 0;
+          return next;
         }
         return prev.map((item) => (item.id === updated.id ? updated : item));
       });
       if (removed) {
         setTotalElements((prev) => Math.max(0, prev - 1));
+        if (shouldStepBack) {
+          setPage((p) => Math.max(0, p - 1));
+        }
       }
     },
-    [matchesActiveServerFilters, updateDocuments],
+    [matchesActiveServerFilters, page, updateDocuments],
   );
 
   const handleDocumentDeleted = useCallback(
     (deletedId: string) => {
       mutationSeqRef.current += 1;
       toast.success('Đã xóa tài liệu khỏi kho tri thức.');
+      let removedCount = 0;
       let shouldStepBack = false;
       updateDocuments((prev) => {
         const next = prev.filter((item) => item.id !== deletedId);
-        shouldStepBack = prev.length === 1 && next.length === 0 && page > 0;
+        removedCount = prev.length - next.length;
+        shouldStepBack = removedCount > 0 && next.length === 0 && page > 0;
         return next;
       });
-      setTotalElements((prev) => Math.max(0, prev - 1));
+      if (removedCount > 0) {
+        setTotalElements((prev) => Math.max(0, prev - removedCount));
+      }
       if (shouldStepBack) {
         setPage((p) => Math.max(0, p - 1));
       }

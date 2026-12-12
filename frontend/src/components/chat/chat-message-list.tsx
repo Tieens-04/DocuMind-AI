@@ -263,7 +263,7 @@ export function ChatMessageList({
                         type="button"
                         variant="outline"
                         size="sm"
-                        disabled={isStreaming}
+                        disabled={isStreaming || isRateLimited}
                         onClick={() => onRetryMessage(message)}
                       >
                         <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
@@ -284,7 +284,7 @@ export function ChatMessageList({
                         type="button"
                         variant="outline"
                         size="sm"
-                        disabled={isStreaming}
+                        disabled={isStreaming || isRateLimited}
                         onClick={() => onRetryMessage(message)}
                       >
                         <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
