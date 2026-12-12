@@ -344,7 +344,7 @@ public class OpenApiConfig {
         } else if (path.startsWith("/api/v1/admin")) {
             addProblemIfAbsent(responses, "403", "Requires SYSTEM_ADMIN role",
                 "ACCESS_DENIED", 403, "Access denied: SYSTEM_ADMIN role required", path);
-            if (path.contains("{id}")) {
+            if (path.contains("{id}") || ("/api/v1/admin/users".equals(path) && method == PathItem.HttpMethod.POST)) {
                 addProblemIfAbsent(responses, "404", "Administrative target resource not found",
                     "RESOURCE_NOT_FOUND", 404, "Requested administrative resource was not found", path);
             }
