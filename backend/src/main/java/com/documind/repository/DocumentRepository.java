@@ -56,8 +56,6 @@ public interface DocumentRepository extends JpaRepository<DocumentEntity, UUID>,
 
     List<DocumentEntity> findByDepartmentIdOrderByCreatedAtDesc(UUID departmentId);
 
-    boolean existsByIdAndCurrentVersionAndStatus(UUID id, Integer currentVersion, DocumentStatus status);
-
     @Transactional
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("""
