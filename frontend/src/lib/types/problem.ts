@@ -11,6 +11,7 @@ export interface ProblemDetail {
 export class ApiError extends Error {
   readonly status: number;
   readonly errorCode: string;
+  readonly hasExplicitErrorCode: boolean;
   readonly title: string;
   readonly detail: string;
   readonly retryAfterSeconds?: number;
@@ -23,10 +24,12 @@ export class ApiError extends Error {
     retryAfterSeconds?: number;
   }) {
     const detail = params.detail || params.title || `Request failed with status ${params.status}`;
+    const trimmedCode = params.errorCode?.trim();
     super(detail);
     this.name = 'ApiError';
     this.status = params.status;
-    this.errorCode = params.errorCode || 'REQUEST_ERROR';
+    this.hasExplicitErrorCode = Boolean(trimmedCode);
+    this.errorCode = trimmedCode || 'REQUEST_ERROR';
     this.title = params.title || 'Request Failed';
     this.detail = detail;
     this.retryAfterSeconds = params.retryAfterSeconds;
@@ -65,6 +68,30 @@ export function formatApiErrorMessage(error: unknown): string {
       case 'INVALID_TOKEN':
       case 'AUTHENTICATION_REQUIRED':
         return 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.';
+      case 'RATE_LIMIT_STORE_UNAVAILABLE':
+        return 'Dịch vụ kiểm soát lưu lượng tạm thời gián đoạn. Vui lòng thử lại sau.';
+      case 'STORAGE_UNAVAILABLE':
+        return 'Dịch vụ lưu trữ tài liệu tạm thời gián đoạn. Vui lòng thử lại sau.';
+      case 'LLM_PROVIDER_UNAVAILABLE':
+        return 'Dịch vụ mô hình ngôn ngữ AI tạm thời gián đoạn. Vui lòng thử lại sau.';
+      case 'INTERNAL_ERROR':
+        return 'Đã xảy ra lỗi hệ thống ngoài dự kiến. Vui lòng thử lại sau.';
+      case 'INVALID_DOCUMENT_REQUEST':
+        return 'Yêu cầu tài liệu không hợp lệ. Vui lòng kiểm tra lại thông tin tải lên.';
+      case 'INVALID_CHAT_REQUEST':
+        return 'Yêu cầu truy vấn không hợp lệ. Vui lòng kiểm tra lại câu hỏi hoặc phạm vi tìm kiếm.';
+      case 'INVALID_ADMIN_REQUEST':
+        return 'Yêu cầu quản trị không hợp lệ. Vui lòng kiểm tra lại tham số hoặc bộ lọc.';
+      case 'VALIDATION_ERROR':
+        return 'Dữ liệu gửi lên không hợp lệ. Vui lòng kiểm tra lại các trường thông tin.';
+      case 'MALFORMED_JSON_REQUEST':
+        return 'Định dạng dữ liệu yêu cầu không hợp lệ.';
+      case 'REQUEST_ERROR':
+        return error.hasExplicitErrorCode
+          ? 'Yêu cầu không hợp lệ hoặc không thể xử lý.'
+          : error.detail;
+      case 'RESOURCE_NOT_FOUND':
+        return 'Không tìm thấy dữ liệu được yêu cầu.';
       default:
         return error.detail;
     }

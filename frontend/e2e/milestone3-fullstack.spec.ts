@@ -69,7 +69,7 @@ async function logoutViaUi(page: Page): Promise<void> {
   const logoutBtn = page.getByRole('button', { name: 'Đăng xuất' }).first();
   await expect(logoutBtn).toBeVisible();
   await logoutBtn.click();
-  await expect(page).toHaveURL(/\/login(?:\?|$)/, { timeout: 15_000 });
+  await expect(page).toHaveURL(/\/login$/, { timeout: 15_000 });
 }
 
 async function uploadPdfAndWaitForCompleted(

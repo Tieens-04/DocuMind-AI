@@ -15,7 +15,7 @@ export default defineConfig({
       provider: 'v8',
       reporter: ['text', 'json-summary'],
       include: ['src/**/*.{ts,tsx}'],
-      exclude: ['src/**/*.d.ts', 'src/test/**', 'src/__tests__/**', 'src/lib/types/**'],
+      exclude: ['src/**/*.d.ts', 'src/test/**', 'src/__tests__/**'],
       thresholds: {
         lines: 75,
         branches: 75,

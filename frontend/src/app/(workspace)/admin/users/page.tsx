@@ -7,7 +7,7 @@ import { UserManagementTab } from '@/components/admin/user-management-tab';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { listAdminDepartmentsPage } from '@/lib/api/admin';
+import { listAllAdminDepartments } from '@/lib/api/admin';
 import type { AdminDepartmentResponse } from '@/lib/types/admin';
 import { formatApiErrorMessage } from '@/lib/types/problem';
 import { useAuth } from '@/providers/auth-provider';
@@ -21,10 +21,10 @@ export default function AdminUsersPage() {
   useEffect(() => {
     const controller = new AbortController();
     setDeptError(null);
-    listAdminDepartmentsPage({ page: 0, size: 100 }, controller.signal)
-      .then((res) => {
+    listAllAdminDepartments(controller.signal)
+      .then((items) => {
         if (controller.signal.aborted) return;
-        setDepartments(res.items);
+        setDepartments(items);
       })
       .catch((err) => {
         if (controller.signal.aborted) return;

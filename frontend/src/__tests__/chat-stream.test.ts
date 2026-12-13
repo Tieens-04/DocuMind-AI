@@ -304,6 +304,68 @@ describe('chat-stream API & typed SSE parser', () => {
     ]);
   });
 
+  it('paginates through all department pages when totalPages > 1 in listAdminDepartments', async () => {
+    const page0Items = Array.from({ length: 100 }, (_, i) => ({
+      id: `dept-${i + 1}`,
+      code: `D${String(i + 1).padStart(3, '0')}`,
+      name: `Phòng ${i + 1}`,
+      description: null,
+      cacheVersion: 1,
+      createdAt: '2026-11-27T00:00:00Z',
+      updatedAt: '2026-11-27T00:00:00Z',
+    }));
+    const page1Items = Array.from({ length: 25 }, (_, i) => ({
+      id: `dept-${101 + i}`,
+      code: `D${String(101 + i).padStart(3, '0')}`,
+      name: `Phòng ${101 + i}`,
+      description: null,
+      cacheVersion: 1,
+      createdAt: '2026-11-27T00:00:00Z',
+      updatedAt: '2026-11-27T00:00:00Z',
+    }));
+    const requestedUrls: string[] = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        if (url.includes('page=1')) {
+          return new Response(
+            JSON.stringify({
+              items: page1Items,
+              page: 1,
+              size: 100,
+              totalElements: 125,
+              totalPages: 2,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            items: page0Items,
+            page: 0,
+            size: 100,
+            totalElements: 125,
+            totalPages: 2,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }),
+    );
+
+    const result = await listAdminDepartments();
+
+    expect(requestedUrls).toEqual([
+      'http://localhost:8081/api/v1/admin/departments?page=0&size=100',
+      'http://localhost:8081/api/v1/admin/departments?page=1&size=100',
+    ]);
+    expect(result.items).toHaveLength(125);
+    expect(result.items[0]?.code).toBe('D001');
+    expect(result.items[124]?.code).toBe('D125');
+  });
+
   it('handles SSE error events, ignores unknown non-JSON proxy events, cancels reader on malformed JSON, and stops buffered blocks on abort', async () => {
     const encoder = new TextEncoder();
 

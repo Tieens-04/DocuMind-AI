@@ -1,6 +1,6 @@
 'use client';
 
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { fetchCurrentUser, loginRequest, logoutRequest } from '@/lib/api/auth';
@@ -20,6 +20,7 @@ interface AuthContextValue {
   user: UserProfileResponse | null;
   status: AuthStatus;
   bootstrapError: string | null;
+  isManualLogout: boolean;
   login: (payload: LoginRequestPayload) => Promise<UserProfileResponse>;
   logout: () => Promise<void>;
   retryBootstrap: () => Promise<void>;
@@ -33,6 +34,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<UserProfileResponse | null>(null);
   const [status, setStatus] = useState<AuthStatus>('loading');
   const [bootstrapError, setBootstrapError] = useState<string | null>(null);
+  const [isManualLogout, setIsManualLogout] = useState(false);
+  const manualLogoutInFlightRef = useRef(false);
 
   const loadProfile = useCallback(async (isMounted?: () => boolean): Promise<void> => {
     const stillActive = () => (isMounted ? isMounted() : true);
@@ -45,12 +48,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
+    setIsManualLogout(false);
     setBootstrapError(null);
     setStatus('loading');
 
     try {
       const profile = await fetchCurrentUser();
       if (stillActive()) {
+        setIsManualLogout(false);
         setUser(profile);
         setBootstrapError(null);
         setStatus('authenticated');
@@ -89,6 +94,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     return subscribeSessionExpired(() => {
+      if (manualLogoutInFlightRef.current) {
+        return;
+      }
+      setIsManualLogout(false);
       setUser(null);
       setBootstrapError(null);
       setStatus('unauthenticated');
@@ -101,6 +110,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     return subscribeSessionUpdated((syncedUser) => {
       if (syncedUser) {
+        setIsManualLogout(false);
         setUser(syncedUser);
         setBootstrapError(null);
         setStatus('authenticated');
@@ -112,6 +122,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const login = useCallback(async (payload: LoginRequestPayload): Promise<UserProfileResponse> => {
     const tokenResponse = await loginRequest(payload);
+    manualLogoutInFlightRef.current = false;
+    setIsManualLogout(false);
     setUser(tokenResponse.user);
     setBootstrapError(null);
     setStatus('authenticated');
@@ -119,11 +131,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const logout = useCallback(async (): Promise<void> => {
+    manualLogoutInFlightRef.current = true;
     try {
       await logoutRequest();
     } catch {
       clearSessionTokens({ broadcast: true });
     } finally {
+      manualLogoutInFlightRef.current = false;
+      setIsManualLogout(true);
       setUser(null);
       setBootstrapError(null);
       setStatus('unauthenticated');
@@ -140,11 +155,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       user,
       status,
       bootstrapError,
+      isManualLogout,
       login,
       logout,
       retryBootstrap,
     }),
-    [bootstrapError, login, logout, retryBootstrap, status, user],
+    [bootstrapError, isManualLogout, login, logout, retryBootstrap, status, user],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

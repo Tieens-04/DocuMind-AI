@@ -18,16 +18,20 @@ import { useAuth } from '@/providers/auth-provider';
 export default function WorkspaceLayout({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
-  const { user, status, bootstrapError, logout, retryBootstrap } = useAuth();
+  const { user, status, bootstrapError, isManualLogout, logout, retryBootstrap } = useAuth();
 
   useEffect(() => {
     if (status === 'unauthenticated') {
+      if (Boolean(isManualLogout)) {
+        router.replace('/login');
+        return;
+      }
       const search = typeof window !== 'undefined' ? window.location.search : '';
       const currentPath = `${pathname || '/chat'}${search}`;
       const nextParam = currentPath !== '/chat' ? `?next=${encodeURIComponent(currentPath)}` : '';
       router.replace(`/login${nextParam}`);
     }
-  }, [pathname, router, status]);
+  }, [isManualLogout, pathname, router, status]);
 
   if (status === 'error') {
     return (

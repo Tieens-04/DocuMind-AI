@@ -14,7 +14,7 @@ import {
   getAdminDailyTrends,
   getAdminTokenUsageByDepartment,
   listAdminAuditLogs,
-  listAdminDepartmentsPage,
+  listAllAdminDepartments,
   listAdminUsers,
 } from '@/lib/api/admin';
 import type {
@@ -92,10 +92,10 @@ export default function AdminAnalyticsPage() {
 
   useEffect(() => {
     const controller = new AbortController();
-    void listAdminDepartmentsPage({ page: 0, size: 100 }, controller.signal)
-      .then((res) => {
+    void listAllAdminDepartments(controller.signal)
+      .then((items) => {
         if (!controller.signal.aborted) {
-          setDepartments(res.items);
+          setDepartments(items);
         }
       })
       .catch(() => {

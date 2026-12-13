@@ -8,6 +8,7 @@ import {
   getAdminTokenUsageByDepartment,
   listAdminAuditLogs,
   listAdminDepartmentsPage,
+  listAllAdminDepartments,
   listAdminUsers,
   resetAdminUserPassword,
   updateAdminDepartment,
@@ -177,6 +178,88 @@ describe('admin API client and problem error mapping', () => {
       formatApiErrorMessage(
         new ApiError({ status: 400, errorCode: 'INVALID_ADMIN_REQUEST', detail: 'Invalid range' }),
       ),
-    ).toBe('Invalid range');
+    ).toBe('Yêu cầu quản trị không hợp lệ. Vui lòng kiểm tra lại tham số hoặc bộ lọc.');
+  });
+
+  it('listAllAdminDepartments aggregates multiple pages, stops on single/empty page, and respects AbortSignal', async () => {
+    const makeDept = (index: number) => ({
+      id: `dept-${index}`,
+      code: `D${String(index).padStart(3, '0')}`,
+      name: `Phòng ${index}`,
+      description: null,
+      cacheVersion: 1,
+      createdAt: '2026-11-27T00:00:00Z',
+      updatedAt: '2026-11-27T00:00:00Z',
+    });
+
+    // 1. totalPages: 2 (100 + 25 = 125 departments)
+    mockJsonResponse({
+      items: Array.from({ length: 100 }, (_, i) => makeDept(i + 1)),
+      page: 0,
+      size: 100,
+      totalElements: 125,
+      totalPages: 2,
+    });
+    mockJsonResponse({
+      items: Array.from({ length: 25 }, (_, i) => makeDept(101 + i)),
+      page: 1,
+      size: 100,
+      totalElements: 125,
+      totalPages: 2,
+    });
+
+    const combined = await listAllAdminDepartments();
+    expect(combined).toHaveLength(125);
+    expect(combined[0]?.code).toBe('D001');
+    expect(combined[124]?.code).toBe('D125');
+    expect(String(fetchSpy.mock.calls[0]?.[0])).toContain('/api/v1/admin/departments?page=0&size=100');
+    expect(String(fetchSpy.mock.calls[1]?.[0])).toContain('/api/v1/admin/departments?page=1&size=100');
+
+    // 2. totalPages <= 1 fires exactly 1 request
+    fetchSpy.mockClear();
+    mockJsonResponse({
+      items: [makeDept(1)],
+      page: 0,
+      size: 100,
+      totalElements: 1,
+      totalPages: 1,
+    });
+    const singlePage = await listAllAdminDepartments();
+    expect(singlePage).toHaveLength(1);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    // 3. Empty page stops immediately even if totalPages > 1
+    fetchSpy.mockClear();
+    mockJsonResponse({
+      items: [],
+      page: 0,
+      size: 100,
+      totalElements: 0,
+      totalPages: 3,
+    });
+    const emptyPage = await listAllAdminDepartments();
+    expect(emptyPage).toEqual([]);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    // 4. AbortController.abort() triggered after page 0 resolves prevents requesting page 1
+    fetchSpy.mockClear();
+    const abortController = new AbortController();
+    fetchSpy.mockImplementationOnce(async () => {
+      abortController.abort();
+      return new Response(
+        JSON.stringify({
+          items: Array.from({ length: 100 }, (_, i) => makeDept(i + 1)),
+          page: 0,
+          size: 100,
+          totalElements: 125,
+          totalPages: 2,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+    await expect(listAllAdminDepartments(abortController.signal)).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 });

@@ -31,6 +31,7 @@ vi.mock('@/lib/api/admin', () => ({
   getAdminDailyTrends: vi.fn(),
   listAdminAuditLogs: vi.fn(),
   listAdminDepartmentsPage: vi.fn(),
+  listAllAdminDepartments: vi.fn(),
   listAdminUsers: vi.fn(),
 }));
 
@@ -88,6 +89,7 @@ describe('Admin routes RBAC flow across all 3 roles (Admin, Manager, Viewer)', (
       totalElements: 0,
       totalPages: 0,
     });
+    mockedAdminApi.listAllAdminDepartments.mockResolvedValue([]);
     mockedAdminApi.listAdminUsers.mockResolvedValue({
       items: [],
       page: 0,
@@ -154,6 +156,7 @@ describe('Admin routes RBAC flow across all 3 roles (Admin, Manager, Viewer)', (
       expect(mockedAdminApi.listAdminAuditLogs).not.toHaveBeenCalled();
       expect(mockedAdminApi.listAdminUsers).not.toHaveBeenCalled();
       expect(mockedAdminApi.listAdminDepartmentsPage).not.toHaveBeenCalled();
+      expect(mockedAdminApi.listAllAdminDepartments).not.toHaveBeenCalled();
     },
   );
 });

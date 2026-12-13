@@ -1,4 +1,4 @@
-import { listAdminDepartmentsPage } from '@/lib/api/admin';
+import { listAllAdminDepartments } from '@/lib/api/admin';
 import { apiFetch } from '@/lib/api/client';
 import { ensureValidAccessToken, refreshAccessToken } from '@/lib/auth/token-manager';
 import { getApiBaseUrl } from '@/lib/env';
@@ -115,7 +115,14 @@ export async function getDocumentPreviewUrl(
 export async function listAdminDepartments(
   signal?: AbortSignal,
 ): Promise<PageResponse<AdminDepartmentOption>> {
-  return listAdminDepartmentsPage({ page: 0, size: 100 }, signal);
+  const items = await listAllAdminDepartments(signal);
+  return {
+    items,
+    page: 0,
+    size: items.length,
+    totalElements: items.length,
+    totalPages: items.length > 0 ? 1 : 0,
+  };
 }
 
 export async function streamChatAnswer(
