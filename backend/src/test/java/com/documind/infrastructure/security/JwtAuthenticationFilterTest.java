@@ -164,7 +164,7 @@ class JwtAuthenticationFilterTest {
             Clock.fixed(FIXED_NOW.minus(Duration.ofMinutes(20)), ZoneOffset.UTC)
         );
         UserEntity user = buildUser(UUID.randomUUID(), UUID.randomUUID(), "u@documind.ai", "U", Role.STANDARD_EMPLOYEE);
-        String expiredToken = expiredIssuer.generateAccessToken(user).token();
+        String expiredToken = expiredIssuer.generateAccessToken(user, UUID.randomUUID()).token();
 
         for (String publicAuthPath : new String[]{"/api/v1/auth/login", "/api/v1/auth/refresh"}) {
             MockHttpServletRequest request = new MockHttpServletRequest("POST", publicAuthPath);
@@ -236,7 +236,7 @@ class JwtAuthenticationFilterTest {
             Clock.fixed(FIXED_NOW.minus(Duration.ofMinutes(20)), ZoneOffset.UTC)
         );
         UserEntity user = buildUser(UUID.randomUUID(), UUID.randomUUID(), "u@documind.ai", "U", Role.STANDARD_EMPLOYEE);
-        String expiredToken = expiredIssuer.generateAccessToken(user).token();
+        String expiredToken = expiredIssuer.generateAccessToken(user, UUID.randomUUID()).token();
 
         MockHttpServletRequest expiredRequest = new MockHttpServletRequest("GET", "/api/v1/documents");
         expiredRequest.addHeader(HttpHeaders.AUTHORIZATION, "Bearer " + expiredToken);

@@ -42,6 +42,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import org.springframework.http.HttpStatus;
 import org.springframework.mock.env.MockEnvironment;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -546,7 +547,7 @@ class ChatSessionServiceTest {
         revokedAssistant.setId(UUID.randomUUID());
         revokedAssistant.setRole(MessageRole.ASSISTANT);
         revokedAssistant.setContent("Bí mật 100 triệu.");
-        revokedAssistant.setCitations(List.of(new CitationPayload(revokedDocId, "hr-salary.pdf", 1, null, 0.9d, "100 triệu.")));
+        revokedAssistant.setCitations(List.of(new CitationPayload(revokedDocId, 1, "hr-salary.pdf", 1, null, 0.9d, "100 triệu.")));
         revokedAssistant.setCreatedAt(t2.plusSeconds(2));
 
         when(chatSessionRepository.findByIdAndUserId(sessionId, HR_EMPLOYEE_USER_ID))
@@ -556,7 +557,7 @@ class ChatSessionServiceTest {
         leadingRevokedAssistant.setId(UUID.randomUUID());
         leadingRevokedAssistant.setRole(MessageRole.ASSISTANT);
         leadingRevokedAssistant.setContent("Bí mật từ cửa sổ lẻ trước đó.");
-        leadingRevokedAssistant.setCitations(List.of(new CitationPayload(revokedDocId, "hr-salary.pdf", 1, null, 0.9d, "100 triệu.")));
+        leadingRevokedAssistant.setCitations(List.of(new CitationPayload(revokedDocId, 1, "hr-salary.pdf", 1, null, 0.9d, "100 triệu.")));
         leadingRevokedAssistant.setCreatedAt(t1.minusSeconds(1));
 
         when(chatMessageRepository.findBySessionIdOrderByCreatedAtDescIdDesc(eq(sessionId), any(Pageable.class)))
@@ -593,6 +594,7 @@ class ChatSessionServiceTest {
                 List.of(),
                 false,
                 RagConstants.PROVIDER_GROQ,
+                CacheTier.NONE,
                 100,
                 30,
                 120L,
@@ -635,6 +637,7 @@ class ChatSessionServiceTest {
             List.of(),
             false,
             RagConstants.PROVIDER_GROQ,
+            CacheTier.NONE,
             165,
             50,
             240L,
@@ -655,7 +658,18 @@ class ChatSessionServiceTest {
         clearInvocations(auditLogRepository);
         when(chatSessionRepository.findByIdAndUserIdForUpdate(deletedSessionId, HR_EMPLOYEE_USER_ID))
             .thenReturn(Optional.empty());
-        service.recordFailureAudit(actor, HR_DEPT_ID, deletedSessionId, "Thắc mắc 502?", 45, 14, 95L, RagConstants.PROVIDER_GROQ, "10.0.0.1");
+        service.recordFailureAudit(
+            actor,
+            HR_DEPT_ID,
+            deletedSessionId,
+            "Thắc mắc 502?",
+            45,
+            14,
+            95L,
+            RagConstants.PROVIDER_GROQ,
+            HttpStatus.BAD_GATEWAY.value(),
+            "10.0.0.1"
+        );
         ArgumentCaptor<AuditLogEntity> failureAuditCaptor = ArgumentCaptor.forClass(AuditLogEntity.class);
         verify(auditLogRepository).save(failureAuditCaptor.capture());
         assertThat(failureAuditCaptor.getValue().getSessionId()).isNull();
@@ -814,6 +828,7 @@ class ChatSessionServiceTest {
             List.of(),
             false,
             RagConstants.PROVIDER_GROQ,
+            CacheTier.NONE,
             80,
             20,
             50L,
@@ -840,7 +855,7 @@ class ChatSessionServiceTest {
             ChatSessionService.class.getMethod("deleteSession", UUID.class, CallerContext.class),
             ChatSessionService.class.getMethod("loadAuthorizedHistoryForTurn", UUID.class, UUID.class, RbacVectorScope.class),
             ChatSessionService.class.getMethod("recordCompletedTurn", ChatSessionService.CompletedTurnCommand.class),
-            ChatSessionService.class.getMethod("recordFailureAudit", UserEntity.class, UUID.class, UUID.class, String.class, int.class, int.class, long.class, String.class, String.class)
+            ChatSessionService.class.getMethod("recordFailureAudit", UserEntity.class, UUID.class, UUID.class, String.class, int.class, int.class, long.class, String.class, int.class, String.class)
         )) {
             PreAuthorize annotation = method.getAnnotation(PreAuthorize.class);
             assertThat(annotation).isNotNull();
@@ -859,7 +874,8 @@ class ChatSessionServiceTest {
             caller.role().name(),
             caller.role(),
             "jti-" + caller.userId(),
-            Instant.now().plusSeconds(900)
+            Instant.now().plusSeconds(900),
+            null
         );
         SecurityContextHolder.getContext().setAuthentication(
             new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities())
@@ -1007,11 +1023,11 @@ class ChatSessionServiceTest {
         assertThatThrownBy(() -> ChatSessionService.assertCallerMatchesUser(wrongDept, activeEmployee))
             .isInstanceOf(DocumentAccessDeniedException.class);
 
-        // CompletedTurnCommand constructors & null defaults
-        var cmd13 = new ChatSessionService.CompletedTurnCommand(
-            activeEmployee, HR_DEPT_ID, sessionId, "Q?", null, "Ans", null, false, "groq", 10, 20, 30L, "127.0.0.1"
+        // CompletedTurnCommand canonical constructor & null defaults
+        var cmd14 = new ChatSessionService.CompletedTurnCommand(
+            activeEmployee, HR_DEPT_ID, sessionId, "Q?", null, "Ans", null, false, "groq", null, 10, 20, 30L, "127.0.0.1"
         );
-        assertThat(cmd13.citations()).isEmpty();
-        assertThat(cmd13.cacheTier()).isEqualTo(CacheTier.NONE);
+        assertThat(cmd14.citations()).isEmpty();
+        assertThat(cmd14.cacheTier()).isEqualTo(CacheTier.NONE);
     }
 }

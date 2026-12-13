@@ -614,7 +614,7 @@ class VectorStoreAndHnswIndexIntegrationTest {
         String queryText = "Chính sách làm việc từ xa Hybrid";
         float[] queryVector = embeddingModel.embed(queryText);
         List<CitationPayload> citations = List.of(
-            new CitationPayload(UUID.randomUUID(), "hybrid-work.pdf", 2, 0.9510d, "Tối đa 2 ngày làm việc từ xa mỗi tuần.")
+            new CitationPayload(UUID.randomUUID(), 1, "hybrid-work.pdf", 2, null, 0.9510d, "Tối đa 2 ngày làm việc từ xa mỗi tuần.")
         );
 
         UUID firstId = semanticCacheRepository.save(
@@ -653,9 +653,13 @@ class VectorStoreAndHnswIndexIntegrationTest {
         TransactionTemplate readOnlyTx = new TransactionTemplate(transactionManager);
         readOnlyTx.setReadOnly(true);
 
-        Optional<SemanticCacheEntry> hitInReadOnlyTx = readOnlyTx.execute(
-            status -> semanticCacheRepository.findBestMatch(managerScope, 1L, queryVector, 0.94d)
-        );
+        Optional<SemanticCacheEntry> hitInReadOnlyTx = readOnlyTx.execute(status -> {
+            Optional<SemanticCacheEntry> match = semanticCacheRepository.findBestMatchWithoutIncrement(
+                managerScope, 1L, queryVector, 0.94d
+            );
+            match.ifPresent(entry -> semanticCacheRepository.recordHit(entry.id()));
+            return match;
+        });
         assertThat(hitInReadOnlyTx).isPresent();
         assertThat(hitInReadOnlyTx.orElseThrow().responseContent())
             .isEqualTo("Câu trả lời đã được làm mới idempotent.");
@@ -679,7 +683,7 @@ class VectorStoreAndHnswIndexIntegrationTest {
         float[] queryVector = embeddingModel.embed(queryText);
         float[] unrelatedVector = embeddingModel.embed("Quy trình cấp phát máy tính xách tay mới");
         List<CitationPayload> citations = List.of(
-            new CitationPayload(UUID.randomUUID(), "hr-confidential.pdf", 7, 0.9625d, "Trích đoạn bảo mật HR.")
+            new CitationPayload(UUID.randomUUID(), 1, "hr-confidential.pdf", 7, null, 0.9625d, "Trích đoạn bảo mật HR.")
         );
 
         UUID savedId = semanticCacheRepository.save(
@@ -707,7 +711,8 @@ class VectorStoreAndHnswIndexIntegrationTest {
             OffsetDateTime.now(ZoneOffset.UTC).minusMinutes(5)
         );
 
-        Optional<SemanticCacheEntry> hit = semanticCacheRepository.findBestMatch(managerScope, 1L, queryVector, 0.94d);
+        Optional<SemanticCacheEntry> hit = semanticCacheRepository.findBestMatchWithoutIncrement(managerScope, 1L, queryVector, 0.94d);
+        hit.ifPresent(found -> semanticCacheRepository.recordHit(found.id()));
         assertThat(hit).isPresent();
         SemanticCacheEntry entry = hit.orElseThrow();
         assertThat(entry.id()).isEqualTo(savedId);
@@ -724,9 +729,9 @@ class VectorStoreAndHnswIndexIntegrationTest {
         );
         assertThat(hitCount).isEqualTo(1);
 
-        assertThat(semanticCacheRepository.findBestMatch(employeeScope, 1L, queryVector, 0.94d)).isEmpty();
-        assertThat(semanticCacheRepository.findBestMatch(managerScope, 2L, queryVector, 0.94d)).isEmpty();
-        assertThat(semanticCacheRepository.findBestMatch(managerScope, 1L, unrelatedVector, 0.94d)).isEmpty();
+        assertThat(semanticCacheRepository.findBestMatchWithoutIncrement(employeeScope, 1L, queryVector, 0.94d)).isEmpty();
+        assertThat(semanticCacheRepository.findBestMatchWithoutIncrement(managerScope, 2L, queryVector, 0.94d)).isEmpty();
+        assertThat(semanticCacheRepository.findBestMatchWithoutIncrement(managerScope, 1L, unrelatedVector, 0.94d)).isEmpty();
 
         float[] permanentVector = embeddingModel.embed("Quy định bảo mật nội bộ không hết hạn");
         UUID permanentId = semanticCacheRepository.save(
@@ -740,7 +745,7 @@ class VectorStoreAndHnswIndexIntegrationTest {
             null,
             null
         );
-        Optional<SemanticCacheEntry> permanentHit = semanticCacheRepository.findBestMatch(
+        Optional<SemanticCacheEntry> permanentHit = semanticCacheRepository.findBestMatchWithoutIncrement(
             "GLOBAL:ADMIN", 1L, permanentVector, 0.94d
         );
         assertThat(permanentHit).isPresent();
@@ -825,7 +830,7 @@ class VectorStoreAndHnswIndexIntegrationTest {
             ))
                 .isInstanceOf(InvalidDataAccessApiUsageException.class)
                 .hasCauseInstanceOf(IllegalArgumentException.class);
-            assertThatThrownBy(() -> semanticCacheRepository.findBestMatch("GLOBAL:ADMIN", 1L, invalidVector, 0.94d))
+            assertThatThrownBy(() -> semanticCacheRepository.findBestMatchWithoutIncrement("GLOBAL:ADMIN", 1L, invalidVector, 0.94d))
                 .isInstanceOf(InvalidDataAccessApiUsageException.class)
                 .hasCauseInstanceOf(IllegalArgumentException.class);
             assertThatThrownBy(() -> semanticCacheRepository.explainCosineSearch("GLOBAL:ADMIN", 1L, invalidVector, 1))
@@ -1096,7 +1101,8 @@ class VectorStoreAndHnswIndexIntegrationTest {
             List<Future<Optional<SemanticCacheEntry>>> futures = new ArrayList<>(2);
             for (int i = 0; i < 2; i++) {
                 futures.add(executor.submit(() -> readOnlyTx.execute(status -> {
-                    Optional<SemanticCacheEntry> hit = pooledRepo.findBestMatch(managerScope, 1L, queryVector, 0.94d);
+                    Optional<SemanticCacheEntry> hit = pooledRepo.findBestMatchWithoutIncrement(managerScope, 1L, queryVector, 0.94d);
+                    hit.ifPresent(entry -> pooledRepo.recordHit(entry.id()));
                     try {
                         // Hold both 2/2 pool connections simultaneously to prove hit_count write never self-deadlocks
                         bothConnectionsHeld.await(5, TimeUnit.SECONDS);

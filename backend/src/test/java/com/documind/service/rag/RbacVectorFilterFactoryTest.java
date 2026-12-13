@@ -178,7 +178,7 @@ class RbacVectorFilterFactoryTest {
             .isInstanceOf(AuthenticationRequiredException.class);
 
         TestingAuthenticationToken unauthenticated = new TestingAuthenticationToken(
-            new CustomUserDetails(HR_EMPLOYEE_USER_ID, HR_DEPT_ID, "emp.hr@documind.ai", "HR Emp", Role.STANDARD_EMPLOYEE, "jti", Instant.now().plusSeconds(60)),
+            new CustomUserDetails(HR_EMPLOYEE_USER_ID, HR_DEPT_ID, "emp.hr@documind.ai", "HR Emp", Role.STANDARD_EMPLOYEE, "jti", Instant.now().plusSeconds(60), null),
             null
         );
         unauthenticated.setAuthenticated(false);
@@ -338,7 +338,8 @@ class RbacVectorFilterFactoryTest {
             role.name(),
             role,
             "jti-" + userId,
-            Instant.now().plusSeconds(900)
+            Instant.now().plusSeconds(900),
+            null
         );
         UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken(
             principal,
@@ -352,6 +353,7 @@ class RbacVectorFilterFactoryTest {
         UUID docId = UUID.randomUUID();
         CitationDto citation = new CitationDto(
             docId,
+            1,
             "policy.pdf",
             1,
             null,

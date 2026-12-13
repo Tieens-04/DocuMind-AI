@@ -942,7 +942,8 @@ class RagChatServiceTest {
             caller.role().name(),
             caller.role(),
             "jti-" + caller.userId(),
-            Instant.now().plusSeconds(900)
+            Instant.now().plusSeconds(900),
+            null
         );
         SecurityContextHolder.getContext().setAuthentication(
             new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities())
@@ -976,7 +977,7 @@ class RagChatServiceTest {
     ) {
         UUID docId = UUID.randomUUID();
         CitationDto citation = new CitationDto(
-            docId, fileName, pageNumber, null, 0.90d, content,
+            docId, 1, fileName, pageNumber, null, 0.90d, content,
             "http://localhost:9000/documind-documents/" + fileName + "#page=" + pageNumber
         );
         return new RetrievedChunk(UUID.randomUUID().toString(), docId, departmentId, accessLevel, 0, content, citation);

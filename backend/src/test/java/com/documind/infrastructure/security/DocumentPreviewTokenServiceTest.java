@@ -116,7 +116,7 @@ class DocumentPreviewTokenServiceTest {
         user.setEmail("employee.hr@documind.ai");
         user.setFullName("HR Employee");
         user.setRole(Role.STANDARD_EMPLOYEE);
-        String accessJwt = jwtService.generateAccessToken(user).token();
+        String accessJwt = jwtService.generateAccessToken(user, UUID.randomUUID()).token();
 
         assertThatThrownBy(() -> previewTokenService.verifyToken(accessJwt, DOC_ID))
             .isInstanceOf(DocumentAccessDeniedException.class);
@@ -125,7 +125,7 @@ class DocumentPreviewTokenServiceTest {
     @Test
     void rejectsExpiredTamperedAndUnauthenticatedPreviewTokensAndResolvesServletAndScopedBaseUrls() {
         CustomUserDetails principal = new CustomUserDetails(
-            USER_ID, HR_DEPT_ID, "employee.hr@documind.ai", "HR Employee", Role.STANDARD_EMPLOYEE, "jti-1", FIXED_NOW.plusSeconds(900)
+            USER_ID, HR_DEPT_ID, "employee.hr@documind.ai", "HR Employee", Role.STANDARD_EMPLOYEE, "jti-1", FIXED_NOW.plusSeconds(900), null
         );
         SecurityContextHolder.getContext().setAuthentication(
             new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities())

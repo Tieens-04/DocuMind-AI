@@ -19,17 +19,4 @@ public record AuthenticatedTokenClaims(
     Instant expiresAt,
     UUID sessionId
 ) {
-
-    public AuthenticatedTokenClaims(
-        String jti,
-        UUID userId,
-        UUID departmentId,
-        String email,
-        String fullName,
-        Role role,
-        Instant issuedAt,
-        Instant expiresAt
-    ) {
-        this(jti, userId, departmentId, email, fullName, role, issuedAt, expiresAt, null);
-    }
 }

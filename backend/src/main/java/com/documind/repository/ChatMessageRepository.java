@@ -13,11 +13,7 @@ import java.util.UUID;
  */
 public interface ChatMessageRepository extends JpaRepository<ChatMessageEntity, UUID> {
 
-    List<ChatMessageEntity> findBySessionIdOrderByCreatedAtAsc(UUID sessionId);
-
     List<ChatMessageEntity> findBySessionIdOrderByCreatedAtAscIdAsc(UUID sessionId);
-
-    List<ChatMessageEntity> findTop6BySessionIdOrderByCreatedAtDesc(UUID sessionId);
 
     List<ChatMessageEntity> findBySessionIdOrderByCreatedAtDescIdDesc(UUID sessionId, Pageable pageable);
 

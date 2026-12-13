@@ -72,29 +72,4 @@ public record ChatAskResponse(
             latencyMs
         );
     }
-
-    public ChatAskResponse(
-        String answer,
-        boolean abstained,
-        List<CitationDto> citations,
-        String modelProvider,
-        int promptTokens,
-        int completionTokens,
-        long latencyMs
-    ) {
-        this(
-            null,
-            null,
-            null,
-            answer,
-            abstained,
-            citations,
-            modelProvider,
-            false,
-            CacheTier.NONE,
-            promptTokens,
-            completionTokens,
-            latencyMs
-        );
-    }
 }

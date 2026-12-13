@@ -1886,13 +1886,7 @@ async function runCli() {
   if (hasFrontendPkg && (ctx.scopes.touchesFrontend || opts.frontend)) {
     const pkg = JSON.parse(fs.readFileSync(path.join(frontendDir, 'package.json'), 'utf8'));
     const scripts = pkg.scripts || {};
-    for (const [label, scriptName] of [
-      ['Frontend Lint', 'lint'],
-      ['Frontend Typecheck', 'typecheck'],
-      ['Frontend Tests', 'test'],
-      ['Frontend Build', 'build'],
-    ]) {
-      if (!scripts[scriptName]) continue;
+    for (const [label, scriptName] of resolveFrontendCheckScripts(scripts)) {
       const res = runNpm(frontendDir, ['run', scriptName]);
       gates.push({
         name: label,
@@ -1982,6 +1976,18 @@ if (require.main === module) {
   });
 }
 
+function resolveFrontendCheckScripts(scripts = {}) {
+  const testEntry = scripts['test:coverage']
+    ? ['Frontend Tests & Coverage', 'test:coverage']
+    : ['Frontend Tests', 'test'];
+  return [
+    ['Frontend Lint', 'lint'],
+    ['Frontend Typecheck', 'typecheck'],
+    testEntry,
+    ['Frontend Build', 'build'],
+  ].filter(([, scriptName]) => Boolean(scripts[scriptName]));
+}
+
 module.exports = {
   CANONICAL_STATUSES,
   FLINTFLOW_RESERVED_PORTS,
@@ -2004,4 +2010,5 @@ module.exports = {
   buildAuditBoardFromDisk,
   buildWinCmdCommand,
   extractMavenSummary,
+  resolveFrontendCheckScripts,
 };

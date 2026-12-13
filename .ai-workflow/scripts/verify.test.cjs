@@ -23,6 +23,7 @@ const {
   buildAuditBoardFromDisk,
   buildWinCmdCommand,
   extractMavenSummary,
+  resolveFrontendCheckScripts,
 } = require('./verify.cjs');
 
 test('validateBranchName enforces DocuMind DA-* branch conventions and rejects codex/ or feature/', () => {
@@ -494,4 +495,33 @@ test('buildAuditBoardFromDisk sorts Blocked -> Ready for Review -> Working -> Do
 
   const written = await readFile(path.join(tempRoot, '.ai-workflow', 'AUDIT_BOARD.md'), 'utf8');
   assert.equal(written, renderAuditBoardMarkdown(board));
+});
+
+test('resolveFrontendCheckScripts prefers test:coverage and falls back to test', () => {
+  assert.deepEqual(
+    resolveFrontendCheckScripts({
+      lint: 'next lint',
+      typecheck: 'tsc --noEmit',
+      test: 'vitest run',
+      'test:coverage': 'vitest run --coverage',
+      build: 'next build',
+    }),
+    [
+      ['Frontend Lint', 'lint'],
+      ['Frontend Typecheck', 'typecheck'],
+      ['Frontend Tests & Coverage', 'test:coverage'],
+      ['Frontend Build', 'build'],
+    ],
+  );
+
+  assert.deepEqual(
+    resolveFrontendCheckScripts({
+      lint: 'next lint',
+      test: 'vitest run',
+    }),
+    [
+      ['Frontend Lint', 'lint'],
+      ['Frontend Tests', 'test'],
+    ],
+  );
 });

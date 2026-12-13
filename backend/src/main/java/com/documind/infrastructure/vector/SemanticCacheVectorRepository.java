@@ -184,27 +184,6 @@ public class SemanticCacheVectorRepository {
     }
 
     /**
-     * Finds the highest-similarity non-expired entry matching {@code rbacScope} and {@code scopeVersion},
-     * enabling {@code hnsw.iterative_scan = 'relaxed_order'} and incrementing {@code hit_count} safely
-     * even when invoked from a read-only caller transaction.
-     */
-    public Optional<SemanticCacheEntry> findBestMatch(
-        String rbacScope,
-        long scopeVersion,
-        float[] queryEmbedding,
-        double minSimilarity
-    ) {
-        Optional<SemanticCacheEntry> match = findBestMatchWithoutIncrement(
-            rbacScope,
-            scopeVersion,
-            queryEmbedding,
-            minSimilarity
-        );
-        match.ifPresent(entry -> recordHit(entry.id()));
-        return match;
-    }
-
-    /**
      * Finds the highest-similarity non-expired entry matching {@code rbacScope} and {@code scopeVersion}
      * without incrementing {@code hit_count}, allowing callers to verify version freshness and live RBAC
      * citations before accounting a hit via {@link #recordHit(UUID)}.

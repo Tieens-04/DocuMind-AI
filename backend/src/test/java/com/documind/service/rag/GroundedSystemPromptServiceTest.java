@@ -176,6 +176,7 @@ class GroundedSystemPromptServiceTest {
         UUID docId = UUID.randomUUID();
         CitationDto citation = new CitationDto(
             docId,
+            1,
             fileName,
             pageNumber,
             sectionHeading,

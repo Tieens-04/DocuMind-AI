@@ -84,13 +84,6 @@ public class JwtService {
     }
 
     /**
-     * Generates a signed stateless JWT access token embedding canonical user and RBAC claims.
-     */
-    public IssuedAccessToken generateAccessToken(UserEntity user) {
-        return generateAccessToken(user, UUID.randomUUID());
-    }
-
-    /**
      * Generates a signed stateless JWT access token bound to a specific refresh session family ({@code sid}).
      */
     public IssuedAccessToken generateAccessToken(UserEntity user, UUID sessionId) {

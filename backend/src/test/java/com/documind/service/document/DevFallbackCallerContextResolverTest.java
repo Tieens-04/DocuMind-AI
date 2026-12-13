@@ -159,7 +159,8 @@ class DevFallbackCallerContextResolverTest {
                 "Sales Standard Employee",
                 Role.STANDARD_EMPLOYEE,
                 "jti-123",
-                java.time.Instant.now().plusSeconds(300)
+                java.time.Instant.now().plusSeconds(300),
+                null
             );
             SecurityContextHolder.getContext().setAuthentication(
                 new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities())

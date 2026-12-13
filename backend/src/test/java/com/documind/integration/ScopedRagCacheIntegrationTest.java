@@ -403,7 +403,7 @@ class ScopedRagCacheIntegrationTest {
         RbacVectorScope hrEmpScope = resolveHrEmployeeScope();
         List<Double> l1LookupMs = new ArrayList<>(sampleCount);
         for (int i = 0; i < sampleCount; i++) {
-            RagCacheService.CacheLookupResult res = ragCacheService.lookup(hrEmpScope, baseQuestion, List.of());
+            RagCacheService.CacheLookupResult res = ragCacheService.lookup(hrEmpScope, baseQuestion, List.of(), null);
             assertThat(res.cacheTier()).isEqualTo(CacheTier.L1);
             l1LookupMs.add(res.l1LookupNanos() / 1_000_000.0d);
         }
@@ -575,7 +575,7 @@ class ScopedRagCacheIntegrationTest {
         for (int i = 0; i < sampleCount; i++) {
             String q = "Paraphrase đo độ trễ lookup L2 phép năm #" + i;
             embeddingModel.registerVector(q, ControlledSemanticEmbeddingModel.unitVectorAtCosine(0, 80 + i, 0.960d));
-            RagCacheService.CacheLookupResult res = ragCacheService.lookup(hrEmpScope, q, List.of());
+            RagCacheService.CacheLookupResult res = ragCacheService.lookup(hrEmpScope, q, List.of(), null);
             assertThat(res.cacheTier()).isEqualTo(CacheTier.L2);
             embedLookupMs.add(res.embeddingNanos() / 1_000_000.0d);
             l2QueryMs.add(res.l2LookupNanos() / 1_000_000.0d);
@@ -1273,7 +1273,8 @@ class ScopedRagCacheIntegrationTest {
                     "HR Employee",
                     Role.STANDARD_EMPLOYEE,
                     "outage-jti-" + UUID.randomUUID(),
-                    java.time.Instant.now().plusSeconds(900)
+                    java.time.Instant.now().plusSeconds(900),
+                    null
                 );
                 var ctx = SecurityContextHolder.createEmptyContext();
                 ctx.setAuthentication(new UsernamePasswordAuthenticationToken(hrPrincipal, null, hrPrincipal.getAuthorities()));
@@ -1457,7 +1458,8 @@ class ScopedRagCacheIntegrationTest {
             "HR Employee",
             Role.STANDARD_EMPLOYEE,
             "test-jti-" + UUID.randomUUID(),
-            java.time.Instant.now().plusSeconds(900)
+            java.time.Instant.now().plusSeconds(900),
+            null
         );
         var previous = SecurityContextHolder.getContext();
         try {

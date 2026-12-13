@@ -49,6 +49,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
@@ -245,7 +246,10 @@ class DocumentCrudAndMinioStreamingIntegrationTest {
         assertThat(cacheVersionAfter).isEqualTo(cacheVersionBefore + 1L);
 
         List<AuditLogEntity> uploadAudits = auditLogRepository
-            .findByActionTypeOrderByCreatedAtDesc(AuditActionType.DOC_UPLOAD, PageRequest.of(0, 10))
+            .findAll(
+                (root, query, cb) -> cb.equal(root.get("actionType"), AuditActionType.DOC_UPLOAD),
+                PageRequest.of(0, 10, Sort.by(Sort.Direction.DESC, "createdAt"))
+            )
             .getContent();
         assertThat(uploadAudits)
             .anySatisfy(audit -> {
@@ -854,7 +858,10 @@ class DocumentCrudAndMinioStreamingIntegrationTest {
             .isEqualTo(cacheVersionBeforeDelete + 1L);
 
         List<AuditLogEntity> deleteAudits = auditLogRepository
-            .findByActionTypeOrderByCreatedAtDesc(AuditActionType.DOC_DELETE, PageRequest.of(0, 10))
+            .findAll(
+                (root, query, cb) -> cb.equal(root.get("actionType"), AuditActionType.DOC_DELETE),
+                PageRequest.of(0, 10, Sort.by(Sort.Direction.DESC, "createdAt"))
+            )
             .getContent();
         assertThat(deleteAudits)
             .anySatisfy(audit -> {
@@ -1038,7 +1045,10 @@ class DocumentCrudAndMinioStreamingIntegrationTest {
             assertThat(problem.getDetail()).doesNotContain(IT_DEPT_ID.toString());
         }
 
-        assertThat(documentRepository.findByDepartmentIdOrderByCreatedAtDesc(IT_DEPT_ID))
+        assertThat(documentRepository.findAllVisible(
+                IT_DEPT_ID, Role.SYSTEM_ADMIN, IT_DEPT_ID, null, null, null,
+                PageRequest.of(0, 20, Sort.by(Sort.Direction.DESC, "createdAt"))
+            ).getContent())
             .extracting(DocumentEntity::getId)
             .containsExactly(winner.id());
 
@@ -1166,7 +1176,8 @@ class DocumentCrudAndMinioStreamingIntegrationTest {
             "manager.hr@documind.ai",
             Role.DEPARTMENT_MANAGER,
             UUID.randomUUID().toString(),
-            Instant.now().plusSeconds(3600)
+            Instant.now().plusSeconds(3600),
+            null
         );
         SecurityContextHolder.getContext().setAuthentication(
             new UsernamePasswordAuthenticationToken(hrManagerPrincipal, null, hrManagerPrincipal.getAuthorities())

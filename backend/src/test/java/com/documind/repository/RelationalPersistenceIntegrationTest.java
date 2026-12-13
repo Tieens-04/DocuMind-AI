@@ -25,6 +25,7 @@ import org.springframework.core.env.Environment;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -136,8 +137,11 @@ class RelationalPersistenceIntegrationTest {
         assertThat(savedHrDoc.getId()).isNotNull();
         assertThat(savedHrDoc.getCurrentVersion()).isEqualTo(1);
         assertThat(savedHrDoc.getChunkCount()).isZero();
-        assertThat(documentRepository.existsByDepartmentIdAndFileHash(hr.getId(), sharedHash)).isTrue();
-        assertThat(documentRepository.findByDepartmentIdOrderByCreatedAtDesc(hr.getId()))
+        assertThat(documentRepository.findByDepartmentIdAndFileHash(hr.getId(), sharedHash)).isPresent();
+        assertThat(documentRepository.findAllVisible(
+                hr.getId(), Role.DEPARTMENT_MANAGER, hr.getId(), null, null, null,
+                PageRequest.of(0, 10, Sort.by(Sort.Direction.DESC, "createdAt"))
+            ).getContent())
             .extracting(DocumentEntity::getId)
             .containsExactly(savedHrDoc.getId());
 
@@ -156,7 +160,7 @@ class RelationalPersistenceIntegrationTest {
 
         DocumentEntity savedSalesDoc = documentRepository.saveAndFlush(salesDoc);
         assertThat(savedSalesDoc.getId()).isNotNull();
-        assertThat(documentRepository.existsByDepartmentIdAndFileHash(sales.getId(), sharedHash)).isTrue();
+        assertThat(documentRepository.findByDepartmentIdAndFileHash(sales.getId(), sharedHash)).isPresent();
 
         DocumentEntity duplicateHrDoc = new DocumentEntity();
         duplicateHrDoc.setDepartment(hr);
@@ -195,14 +199,17 @@ class RelationalPersistenceIntegrationTest {
 
         assertThat(chatSessionRepository.findByIdAndUserId(newerSession.getId(), employee.getId())).isPresent();
         assertThat(chatSessionRepository.findByIdAndUserId(newerSession.getId(), UUID.randomUUID())).isEmpty();
-        assertThat(chatSessionRepository.findByUserIdOrderByUpdatedAtDesc(employee.getId()))
+        assertThat(chatSessionRepository.findByUserId(
+                employee.getId(),
+                PageRequest.of(0, 10, Sort.by(Sort.Order.desc("updatedAt"), Sort.Order.desc("id")))
+            ).getContent())
             .extracting(ChatSessionEntity::getId)
             .containsExactly(newerSession.getId(), olderSession.getId());
 
         UUID citedDocId = UUID.randomUUID();
         String vietnameseExcerpt = "Nhân viên chính thức được hưởng 12 ngày nghỉ phép năm có nguyên lương.";
         List<CitationPayload> expectedCitations = List.of(
-            new CitationPayload(citedDocId, "so-tay-nhan-su.pdf", 12, 0.9245d, vietnameseExcerpt)
+            new CitationPayload(citedDocId, 1, "so-tay-nhan-su.pdf", 12, null, 0.9245d, vietnameseExcerpt)
         );
 
         for (int i = 0; i < 6; i++) {
@@ -237,12 +244,15 @@ class RelationalPersistenceIntegrationTest {
         assertThat(reloaded.getCacheTier()).isEqualTo(CacheTier.L2);
         assertThat(reloaded.getLatencyMs()).isEqualTo(145L);
 
-        List<ChatMessageEntity> ascMessages = chatMessageRepository.findBySessionIdOrderByCreatedAtAsc(newerSession.getId());
+        List<ChatMessageEntity> ascMessages = chatMessageRepository.findBySessionIdOrderByCreatedAtAscIdAsc(newerSession.getId());
         assertThat(ascMessages).hasSize(7);
         assertThat(ascMessages.getFirst().getContent()).isEqualTo("Tin nhắn thứ 0");
         assertThat(ascMessages.getLast().getId()).isEqualTo(savedCited.getId());
 
-        List<ChatMessageEntity> top6Desc = chatMessageRepository.findTop6BySessionIdOrderByCreatedAtDesc(newerSession.getId());
+        List<ChatMessageEntity> top6Desc = chatMessageRepository.findBySessionIdOrderByCreatedAtDescIdDesc(
+            newerSession.getId(),
+            PageRequest.of(0, 6)
+        );
         assertThat(top6Desc).hasSize(6);
         assertThat(top6Desc.getFirst().getId()).isEqualTo(savedCited.getId());
         ChatMessageEntity oldestInWindow = top6Desc.getLast();
@@ -284,15 +294,21 @@ class RelationalPersistenceIntegrationTest {
         auditLog.setProvider("groq");
         auditLog.setIpAddress("10.0.0.12");
         auditLogRepository.saveAndFlush(auditLog);
+        UUID itDeptId = itDept.getId();
+        entityManager.clear();
 
-        Page<AuditLogEntity> byDept = auditLogRepository.findByDepartmentIdOrderByCreatedAtDesc(
-            itDept.getId(), PageRequest.of(0, 10));
+        Page<AuditLogEntity> byDept = auditLogRepository.findAll(
+            (root, query, cb) -> cb.equal(root.get("departmentId"), itDeptId),
+            PageRequest.of(0, 10, Sort.by(Sort.Direction.DESC, "createdAt"))
+        );
         assertThat(byDept.getContent()).hasSize(1);
         assertThat(byDept.getContent().getFirst().getStatusCode()).isEqualTo(200);
         assertThat(byDept.getContent().getFirst().getCacheTier()).isEqualTo(CacheTier.NONE);
 
-        Page<AuditLogEntity> byAction = auditLogRepository.findByActionTypeOrderByCreatedAtDesc(
-            AuditActionType.CHAT_QUERY, PageRequest.of(0, 10));
+        Page<AuditLogEntity> byAction = auditLogRepository.findAll(
+            (root, query, cb) -> cb.equal(root.get("actionType"), AuditActionType.CHAT_QUERY),
+            PageRequest.of(0, 10, Sort.by(Sort.Direction.DESC, "createdAt"))
+        );
         assertThat(byAction.getContent()).hasSize(1);
         assertThat(byAction.getContent().getFirst().getQueryText()).isEqualTo("Quy trình cấp quyền VPN?");
     }

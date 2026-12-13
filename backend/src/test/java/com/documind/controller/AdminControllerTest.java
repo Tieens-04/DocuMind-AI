@@ -104,7 +104,8 @@ class AdminControllerTest {
             "System Administrator",
             Role.SYSTEM_ADMIN,
             "jti-admin-1",
-            Instant.now().plusSeconds(900)
+            Instant.now().plusSeconds(900),
+            null
         );
 
         HandlerMethodArgumentResolver principalResolver = new HandlerMethodArgumentResolver() {
@@ -363,7 +364,7 @@ class AdminControllerTest {
 
         currentPrincipal = new CustomUserDetails(
             ADMIN_ID, IT_DEPT_ID, "admin@documind.ai", "System Administrator",
-            Role.SYSTEM_ADMIN, "jti-admin-2", Instant.now().plusSeconds(900)
+            Role.SYSTEM_ADMIN, "jti-admin-2", Instant.now().plusSeconds(900), null
         );
         when(departmentService.getDepartment(FIN_DEPT_ID, ADMIN_ID))
             .thenThrow(new com.documind.exception.ResourceNotFoundException("Department not found"));
@@ -388,7 +389,7 @@ class AdminControllerTest {
             // Non-admin principal (DEPARTMENT_MANAGER) must be rejected by @PreAuthorize AOP proxy
             CustomUserDetails manager = new CustomUserDetails(
                 USER_ID, FIN_DEPT_ID, "mgr@documind.ai", "Manager",
-                Role.DEPARTMENT_MANAGER, "jti-mgr", Instant.now().plusSeconds(900)
+                Role.DEPARTMENT_MANAGER, "jti-mgr", Instant.now().plusSeconds(900), null
             );
             org.springframework.security.core.context.SecurityContextHolder.getContext().setAuthentication(
                 new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(

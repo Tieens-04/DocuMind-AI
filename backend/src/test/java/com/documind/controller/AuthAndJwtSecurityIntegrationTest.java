@@ -755,7 +755,7 @@ class AuthAndJwtSecurityIntegrationTest {
             Clock.fixed(Instant.now().minus(Duration.ofMinutes(30)), ZoneOffset.UTC)
         );
         UserEntity hrEntity = buildUserEntityForJwt(HR_MANAGER_USER_ID, AbstractIntegrationTest.HR_DEPT_ID);
-        String expiredJwt = pastIssuer.generateAccessToken(hrEntity).token();
+        String expiredJwt = pastIssuer.generateAccessToken(hrEntity, UUID.randomUUID()).token();
 
         // Build wrong-signature token signed with a different strong secret
         JwtService wrongSecretIssuer = new JwtService(
@@ -767,7 +767,7 @@ class AuthAndJwtSecurityIntegrationTest {
             ),
             devEnv
         );
-        String wrongSigJwt = wrongSecretIssuer.generateAccessToken(hrEntity).token();
+        String wrongSigJwt = wrongSecretIssuer.generateAccessToken(hrEntity, UUID.randomUUID()).token();
 
         // Build unsigned alg=none token
         String[] parts = validLogin.accessToken().split("\\.");

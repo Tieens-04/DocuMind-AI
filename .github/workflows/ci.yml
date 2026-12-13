@@ -103,9 +103,9 @@ jobs:
         working-directory: frontend
         run: npm run typecheck
 
-      - name: Unit & Component Tests
+      - name: Unit & Component Tests (Coverage)
         working-directory: frontend
-        run: npm run test
+        run: npm run test:coverage
 
       - name: Production Build (fail-closed demo accounts)
         working-directory: frontend

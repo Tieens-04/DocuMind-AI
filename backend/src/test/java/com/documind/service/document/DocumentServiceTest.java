@@ -592,13 +592,13 @@ class DocumentServiceTest {
         CallerContext employee = new CallerContext(null, IT_DEPT_ID, Role.STANDARD_EMPLOYEE, "127.0.0.1");
         CallerContext sysAdmin = new CallerContext(ADMIN_USER_ID, IT_DEPT_ID, Role.SYSTEM_ADMIN, "127.0.0.1");
 
-        assertThatThrownBy(() -> documentService.listDocuments(null, null, null, -1, 20, itManager))
+        assertThatThrownBy(() -> documentService.listDocuments(null, null, null, null, -1, 20, itManager))
             .isInstanceOf(InvalidDocumentRequestException.class);
-        assertThatThrownBy(() -> documentService.listDocuments(null, null, null, 0, 0, itManager))
+        assertThatThrownBy(() -> documentService.listDocuments(null, null, null, null, 0, 0, itManager))
             .isInstanceOf(InvalidDocumentRequestException.class);
-        assertThatThrownBy(() -> documentService.listDocuments(null, null, null, 0, 101, itManager))
+        assertThatThrownBy(() -> documentService.listDocuments(null, null, null, null, 0, 101, itManager))
             .isInstanceOf(InvalidDocumentRequestException.class);
-        assertThatThrownBy(() -> documentService.listDocuments(null, null, null, 0, 20, null))
+        assertThatThrownBy(() -> documentService.listDocuments(null, null, null, null, 0, 20, null))
             .isInstanceOf(InvalidDocumentRequestException.class);
         verifyNoInteractions(documentRepository);
 
@@ -613,7 +613,7 @@ class DocumentServiceTest {
 
         // 1. DEPARTMENT_MANAGER passing filterDepartmentId keeps Role.DEPARTMENT_MANAGER and callerDepartmentId=IT_DEPT_ID
         PageResponse<DocumentResponse> narrowed = documentService.listDocuments(
-            HR_DEPT_ID, DocumentStatus.PENDING, AccessLevel.DEPARTMENT, 0, 10, itManager
+            HR_DEPT_ID, DocumentStatus.PENDING, AccessLevel.DEPARTMENT, null, 0, 10, itManager
         );
         assertThat(narrowed.items()).hasSize(1);
         assertThat(narrowed.items().getFirst().id()).isEqualTo(DOC_ID);
@@ -628,7 +628,7 @@ class DocumentServiceTest {
         );
 
         // 2. STANDARD_EMPLOYEE passes Role.STANDARD_EMPLOYEE with callerDepartmentId=IT_DEPT_ID
-        documentService.listDocuments(null, DocumentStatus.COMPLETED, null, 1, 100, employee);
+        documentService.listDocuments(null, DocumentStatus.COMPLETED, null, null, 1, 100, employee);
         verify(documentRepository).findAllVisible(
             eq(IT_DEPT_ID),
             eq(Role.STANDARD_EMPLOYEE),
@@ -640,7 +640,7 @@ class DocumentServiceTest {
         );
 
         // 3. SYSTEM_ADMIN passes Role.SYSTEM_ADMIN and optional trimmed q filter
-        documentService.listDocuments(null, null, null, 0, 20, sysAdmin);
+        documentService.listDocuments(null, null, null, null, 0, 20, sysAdmin);
         verify(documentRepository).findAllVisible(
             eq(IT_DEPT_ID),
             eq(Role.SYSTEM_ADMIN),
@@ -670,14 +670,14 @@ class DocumentServiceTest {
         when(repo.findAll(any(Specification.class), any(Pageable.class))).thenReturn(Page.empty());
 
         Pageable pageable = PageRequest.of(0, 20);
-        assertThatThrownBy(() -> repo.findAllVisible(null, Role.DEPARTMENT_MANAGER, null, null, null, pageable))
+        assertThatThrownBy(() -> repo.findAllVisible(null, Role.DEPARTMENT_MANAGER, null, null, null, null, pageable))
             .isInstanceOf(NullPointerException.class);
-        assertThatThrownBy(() -> repo.findAllVisible(IT_DEPT_ID, null, null, null, null, pageable))
+        assertThatThrownBy(() -> repo.findAllVisible(IT_DEPT_ID, null, null, null, null, null, pageable))
             .isInstanceOf(NullPointerException.class);
 
-        repo.findAllVisible(IT_DEPT_ID, Role.STANDARD_EMPLOYEE, null, null, null, pageable);
-        repo.findAllVisible(IT_DEPT_ID, Role.DEPARTMENT_MANAGER, null, null, null, pageable);
-        repo.findAllVisible(IT_DEPT_ID, Role.SYSTEM_ADMIN, HR_DEPT_ID, DocumentStatus.PENDING, AccessLevel.CONFIDENTIAL, pageable);
+        repo.findAllVisible(IT_DEPT_ID, Role.STANDARD_EMPLOYEE, null, null, null, null, pageable);
+        repo.findAllVisible(IT_DEPT_ID, Role.DEPARTMENT_MANAGER, null, null, null, null, pageable);
+        repo.findAllVisible(IT_DEPT_ID, Role.SYSTEM_ADMIN, HR_DEPT_ID, DocumentStatus.PENDING, AccessLevel.CONFIDENTIAL, null, pageable);
 
         ArgumentCaptor<Specification<DocumentEntity>> specCaptor = ArgumentCaptor.forClass(Specification.class);
         verify(repo, org.mockito.Mockito.times(3)).findAll(specCaptor.capture(), eq(pageable));
@@ -974,7 +974,7 @@ class DocumentServiceTest {
         CallerContext escalatedToAdmin = new CallerContext(itEmployeeId, IT_DEPT_ID, Role.SYSTEM_ADMIN, "127.0.0.1");
         assertThatThrownBy(() -> documentService.uploadDocument(txtFile, AccessLevel.DEPARTMENT, escalatedToManager))
             .isInstanceOf(DocumentAccessDeniedException.class);
-        assertThatThrownBy(() -> documentService.listDocuments(null, null, null, 0, 20, escalatedToAdmin))
+        assertThatThrownBy(() -> documentService.listDocuments(null, null, null, null, 0, 20, escalatedToAdmin))
             .isInstanceOf(DocumentAccessDeniedException.class);
         assertThatThrownBy(() -> documentService.getDocumentStatus(DOC_ID, escalatedToAdmin))
             .isInstanceOf(DocumentAccessDeniedException.class);
@@ -985,7 +985,7 @@ class DocumentServiceTest {
         CallerContext managerEscalatedToAdmin = new CallerContext(HR_USER_ID, HR_DEPT_ID, Role.SYSTEM_ADMIN, "127.0.0.1");
         assertThatThrownBy(() -> documentService.uploadDocument(txtFile, AccessLevel.DEPARTMENT, HR_DEPT_ID, managerEscalatedToAdmin))
             .isInstanceOf(DocumentAccessDeniedException.class);
-        assertThatThrownBy(() -> documentService.listDocuments(null, null, null, 0, 20, managerEscalatedToAdmin))
+        assertThatThrownBy(() -> documentService.listDocuments(null, null, null, null, 0, 20, managerEscalatedToAdmin))
             .isInstanceOf(DocumentAccessDeniedException.class);
 
         verifyNoInteractions(minioStorageService);
@@ -1552,7 +1552,7 @@ class DocumentServiceTest {
 
         // Revoked JWT session on download -> 403 DocumentAccessDeniedException
         CustomUserDetails jwtPrincipal = new CustomUserDetails(
-            HR_USER_ID, HR_DEPT_ID, "mgr@documind.ai", "HR Manager", Role.DEPARTMENT_MANAGER, "revoked-jti", Instant.now().plusSeconds(900)
+            HR_USER_ID, HR_DEPT_ID, "mgr@documind.ai", "HR Manager", Role.DEPARTMENT_MANAGER, "revoked-jti", Instant.now().plusSeconds(900), null
         );
         SecurityContextHolder.getContext().setAuthentication(
             new UsernamePasswordAuthenticationToken(jwtPrincipal, null, jwtPrincipal.getAuthorities())

@@ -38,12 +38,4 @@ public record ChatAskRequest(
     )
     UUID departmentId
 ) {
-
-    public ChatAskRequest(String question) {
-        this(question, null, null);
-    }
-
-    public ChatAskRequest(String question, UUID departmentId) {
-        this(question, null, departmentId);
-    }
 }
