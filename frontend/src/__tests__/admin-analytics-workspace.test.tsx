@@ -13,6 +13,7 @@ vi.mock('@/lib/api/admin', () => ({
   getAdminDailyTrends: vi.fn(),
   listAdminAuditLogs: vi.fn(),
   listAdminDepartmentsPage: vi.fn(),
+  listAllAdminDepartments: vi.fn(),
   listAdminUsers: vi.fn(),
 }));
 
@@ -130,6 +131,17 @@ describe('AdminAnalyticsPage', () => {
       totalElements: 1,
       totalPages: 1,
     });
+    mockedAdminApi.listAllAdminDepartments.mockResolvedValue([
+      {
+        id: 'd-hr',
+        code: 'HR',
+        name: 'Nhân sự',
+        description: null,
+        cacheVersion: 1,
+        createdAt: '2026-11-01T00:00:00Z',
+        updatedAt: '2026-11-01T00:00:00Z',
+      },
+    ]);
     mockedAdminApi.listAdminUsers.mockResolvedValue({
       items: [
         {

@@ -29,6 +29,7 @@ vi.mock('@/providers/auth-provider', () => ({
 
 vi.mock('@/lib/api/admin', () => ({
   listAdminDepartmentsPage: vi.fn(),
+  listAllAdminDepartments: vi.fn(),
   listAdminUsers: vi.fn(),
   createAdminUser: vi.fn(),
   updateAdminUser: vi.fn(),
@@ -98,6 +99,7 @@ describe('AdminUsersPage (Users & Departments 2-Tab Governance)', () => {
       totalElements: 2,
       totalPages: 1,
     });
+    mockedApi.listAllAdminDepartments.mockResolvedValue(DEPARTMENTS_FIXTURE);
     mockedApi.listAdminUsers.mockResolvedValue({
       items: USERS_FIXTURE,
       page: 0,
@@ -271,14 +273,8 @@ describe('AdminUsersPage (Users & Departments 2-Tab Governance)', () => {
 
   it('keeps UserFormDialog input when departments resolve late, avoids false JWT warning on inactive user, and handles department load retry + 409 LAST_ACTIVE_ADMIN', async () => {
     const user = userEvent.setup();
-    let resolveDepts!: (value: {
-      items: typeof DEPARTMENTS_FIXTURE;
-      page: number;
-      size: number;
-      totalElements: number;
-      totalPages: number;
-    }) => void;
-    mockedApi.listAdminDepartmentsPage
+    let resolveDepts!: (value: typeof DEPARTMENTS_FIXTURE) => void;
+    mockedApi.listAllAdminDepartments
       .mockRejectedValueOnce(new ApiError({ status: 503, detail: 'Dept fetch failed' }))
       .mockImplementationOnce(
         () =>
@@ -314,13 +310,7 @@ describe('AdminUsersPage (Users & Departments 2-Tab Governance)', () => {
     const emailInput = within(dialog).getByPlaceholderText('nhanvien@documind.ai');
     await user.type(emailInput, 'keep@documind.ai');
 
-    resolveDepts({
-      items: DEPARTMENTS_FIXTURE,
-      page: 0,
-      size: 100,
-      totalElements: 2,
-      totalPages: 1,
-    });
+    resolveDepts(DEPARTMENTS_FIXTURE);
     await waitFor(() =>
       expect((within(dialog).getByLabelText('Phòng ban') as HTMLSelectElement).value).toBe(
         'dept-it',
@@ -370,5 +360,29 @@ describe('AdminUsersPage (Users & Departments 2-Tab Governance)', () => {
     await user.type(confirmPw, 'DifferentPass123!');
     await user.click(within(dialog).getByRole('button', { name: 'Xác nhận đặt lại' }));
     expect(within(dialog).getByText('Mật khẩu xác nhận không khớp.')).toBeInTheDocument();
+  });
+
+  it('populates UserFormDialog department select with > 100 departments from listAllAdminDepartments', async () => {
+    const user = userEvent.setup();
+    const manyDepartments = Array.from({ length: 125 }, (_, i) => ({
+      id: `dept-${i + 1}`,
+      code: `DEPT-${String(i + 1).padStart(3, '0')}`,
+      name: `Phòng ban ${i + 1}`,
+      description: null,
+      cacheVersion: 1,
+      createdAt: '2026-11-01T00:00:00Z',
+      updatedAt: '2026-11-01T00:00:00Z',
+    }));
+    mockedApi.listAllAdminDepartments.mockResolvedValueOnce(manyDepartments);
+
+    render(<AdminUsersPage />);
+    await screen.findByText('staff@documind.ai');
+
+    await user.click(screen.getByRole('button', { name: 'Tạo tài khoản' }));
+    const dialog = await screen.findByRole('dialog');
+    const deptSelect = within(dialog).getByLabelText('Phòng ban') as HTMLSelectElement;
+
+    expect(deptSelect.options).toHaveLength(126);
+    expect(deptSelect.options[125]?.textContent).toContain('DEPT-125');
   });
 });
