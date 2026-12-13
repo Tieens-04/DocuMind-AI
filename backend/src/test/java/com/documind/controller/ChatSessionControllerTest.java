@@ -158,7 +158,7 @@ class ChatSessionControllerTest {
 
         UUID msgId = UUID.randomUUID();
         UUID docId = UUID.randomUUID();
-        CitationDto citation = new CitationDto(docId, "hr.pdf", 2, null, 0.91d, "12 ngày phép.", "http://minio/hr.pdf#page=2");
+        CitationDto citation = new CitationDto(docId, 1, "hr.pdf", 2, null, 0.91d, "12 ngày phép.", "http://minio/hr.pdf#page=2");
         ChatMessageResponse assistantMsg = new ChatMessageResponse(
             msgId, sessionId, MessageRole.ASSISTANT, "12 ngày phép.", "Nghỉ phép năm nhân viên chính thức?",
             List.of(citation), false, CacheTier.L1, 120, 35, 80L, "groq", now

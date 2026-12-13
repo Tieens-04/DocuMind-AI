@@ -569,6 +569,7 @@ class VectorRetrievalServiceTest {
         UUID docId = UUID.randomUUID();
         CitationDto dto = new CitationDto(
             docId,
+            null,
             "handbook.docx",
             null,
             "Chương 2 > Điều 5",
@@ -579,6 +580,7 @@ class VectorRetrievalServiceTest {
         CitationPayload payload = dto.toCitationPayload();
         assertThat(payload).isEqualTo(new CitationPayload(
             docId,
+            null,
             "handbook.docx",
             null,
             "Chương 2 > Điều 5",
@@ -947,7 +949,8 @@ class VectorRetrievalServiceTest {
             role.name(),
             role,
             "jti-" + userId,
-            Instant.now().plusSeconds(900)
+            Instant.now().plusSeconds(900),
+            null
         );
         SecurityContextHolder.getContext().setAuthentication(
             new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities())

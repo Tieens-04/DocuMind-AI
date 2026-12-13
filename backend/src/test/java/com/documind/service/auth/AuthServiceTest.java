@@ -388,7 +388,8 @@ class AuthServiceTest {
             "HR Manager",
             Role.DEPARTMENT_MANAGER,
             "jti-logout-1",
-            tokenExp
+            tokenExp,
+            null
         );
 
         // Cross-user refresh token -> reject 403 AccessDeniedException BEFORE blacklisting caller's jti
@@ -549,7 +550,7 @@ class AuthServiceTest {
         when(userRepository.findWithDepartmentById(USER_ID)).thenReturn(Optional.of(active));
 
         CustomUserDetails principal = new CustomUserDetails(
-            USER_ID, HR_DEPT_ID, "manager.hr@documind.ai", "HR Manager", Role.DEPARTMENT_MANAGER, "jti", FIXED_NOW
+            USER_ID, HR_DEPT_ID, "manager.hr@documind.ai", "HR Manager", Role.DEPARTMENT_MANAGER, "jti", FIXED_NOW, null
         );
         UserProfileResponse profile = authService.getCurrentUser(principal);
         assertThat(profile.id()).isEqualTo(USER_ID);

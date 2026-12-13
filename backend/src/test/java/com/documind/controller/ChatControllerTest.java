@@ -107,6 +107,7 @@ class ChatControllerTest {
         UUID docId = UUID.randomUUID();
         CitationDto citation = new CitationDto(
             docId,
+            1,
             "hr-handbook.pdf",
             3,
             null,
@@ -115,6 +116,9 @@ class ChatControllerTest {
             "http://localhost:9000/documind-documents/hr-handbook.pdf?sig=abc#page=3"
         );
         ChatAskResponse expected = new ChatAskResponse(
+            null,
+            null,
+            null,
             "Nhân viên chính thức có 12 ngày phép năm [Nguồn: hr-handbook.pdf - Trang 3].",
             false,
             List.of(citation),
@@ -191,6 +195,9 @@ class ChatControllerTest {
         when(callerContextResolver.resolve(any())).thenReturn(adminCaller);
 
         ChatAskResponse scopedResponse = new ChatAskResponse(
+            null,
+            null,
+            null,
             "Chính sách HR [Nguồn: hr-handbook.pdf - Trang 1].",
             false,
             List.of(),
@@ -306,6 +313,9 @@ class ChatControllerTest {
         when(callerContextResolver.resolve(any())).thenReturn(caller);
 
         ChatAskResponse refusal = new ChatAskResponse(
+            null,
+            null,
+            null,
             "Không tìm thấy thông tin trong tài liệu nội bộ",
             true,
             List.of(),
@@ -376,6 +386,7 @@ class ChatControllerTest {
         UUID messageId = UUID.randomUUID();
         CitationDto citation = new CitationDto(
             docId,
+            1,
             "hr-policy.pdf",
             2,
             "Nghỉ phép",

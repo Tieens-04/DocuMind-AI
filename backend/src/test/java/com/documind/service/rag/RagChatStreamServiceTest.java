@@ -1394,7 +1394,7 @@ class RagChatStreamServiceTest {
 
     private static CallerContext authenticateUser(UUID userId, UUID deptId, Role role) {
         CustomUserDetails principal = new CustomUserDetails(
-            userId, deptId, "user@documind.ai", "HR Employee", role, "jti-" + userId, Instant.now().plusSeconds(900)
+            userId, deptId, "user@documind.ai", "HR Employee", role, "jti-" + userId, Instant.now().plusSeconds(900), null
         );
         var auth = new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities());
         var context = SecurityContextHolder.createEmptyContext();
@@ -1415,6 +1415,7 @@ class RagChatStreamServiceTest {
     private static RetrievedChunk sampleChunk() {
         CitationDto citation = new CitationDto(
             DOC_ID,
+            1,
             "hr-policy.pdf",
             3,
             "Chế độ nghỉ phép năm",

@@ -913,7 +913,8 @@ class GoldenDatasetKpiBenchmarkTest {
             roleName,
             role,
             "bench-" + userId,
-            Instant.now().plusSeconds(900)
+            Instant.now().plusSeconds(900),
+            null
         );
         SecurityContextHolder.getContext().setAuthentication(
             new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities())

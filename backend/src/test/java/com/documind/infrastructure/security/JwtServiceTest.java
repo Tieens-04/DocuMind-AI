@@ -60,7 +60,7 @@ class JwtServiceTest {
         assertThat(jwtService.accessTokenTtl()).isEqualTo(Duration.ofMinutes(15));
 
         // Second token issued at the exact same wall-clock instant receives strictly greater monotonic iatMs
-        JwtService.IssuedAccessToken secondIssued = jwtService.generateAccessToken(user);
+        JwtService.IssuedAccessToken secondIssued = jwtService.generateAccessToken(user, UUID.randomUUID());
         AuthenticatedTokenClaims secondClaims = jwtService.parseAndValidateAccessToken(secondIssued.token());
         assertThat(secondClaims.issuedAt()).isAfter(claims.issuedAt());
         assertThat(secondClaims.issuedAt().toEpochMilli()).isEqualTo(FIXED_NOW.toEpochMilli() + 1L);
@@ -92,7 +92,7 @@ class JwtServiceTest {
             "Employee",
             Role.STANDARD_EMPLOYEE
         );
-        String token = issuerService.generateAccessToken(user).token();
+        String token = issuerService.generateAccessToken(user, UUID.randomUUID()).token();
 
         assertThatThrownBy(() -> verifierAfterExpiry.parseAndValidateAccessToken(token))
             .isInstanceOf(InvalidTokenException.class)
@@ -117,7 +117,7 @@ class JwtServiceTest {
             "System Admin",
             Role.SYSTEM_ADMIN
         );
-        String validToken = jwtService.generateAccessToken(user).token();
+        String validToken = jwtService.generateAccessToken(user, UUID.randomUUID()).token();
 
         // Tampered payload
         String[] parts = validToken.split("\\.");

@@ -211,7 +211,7 @@ class RagCacheServiceTest {
                 OffsetDateTime.ofInstant(FIXED_NOW.plusSeconds(900), ZoneOffset.UTC)
             ));
 
-        RagCacheService.CacheLookupResult result = service.lookup(scope, question, List.of());
+        RagCacheService.CacheLookupResult result = service.lookup(scope, question, List.of(), null);
 
         assertThat(result.isHit()).isTrue();
         assertThat(result.cacheTier()).isEqualTo(CacheTier.L1);
@@ -249,7 +249,7 @@ class RagCacheServiceTest {
         when(embeddingModel.embed(question)).thenReturn(unitVector());
         when(semanticCacheRepository.findBestMatchWithoutIncrement(anyString(), anyLong(), any(), anyDouble())).thenReturn(Optional.empty());
 
-        RagCacheService.CacheLookupResult result = service.lookup(scope, question, List.of());
+        RagCacheService.CacheLookupResult result = service.lookup(scope, question, List.of(), null);
 
         assertThat(result.isHit()).isFalse();
         assertThat(result.cacheTier()).isEqualTo(CacheTier.NONE);
@@ -294,7 +294,7 @@ class RagCacheServiceTest {
                 OffsetDateTime.ofInstant(FIXED_NOW.plusSeconds(900), ZoneOffset.UTC)
             ));
 
-        RagCacheService.CacheLookupResult result = service.lookup(scope, question, List.of());
+        RagCacheService.CacheLookupResult result = service.lookup(scope, question, List.of(), null);
 
         assertThat(result.isHit()).isTrue();
         assertThat(result.cacheTier()).isEqualTo(CacheTier.L2);
@@ -340,7 +340,7 @@ class RagCacheServiceTest {
         when(semanticCacheRepository.findBestMatchWithoutIncrement(scope.cacheScopeKey(), 1L, vec, 0.94d))
             .thenReturn(Optional.of(l2Entry));
 
-        RagCacheService.CacheLookupResult staleResult = service.lookup(scope, question, List.of());
+        RagCacheService.CacheLookupResult staleResult = service.lookup(scope, question, List.of(), null);
 
         assertThat(staleResult.isHit()).isFalse();
         assertThat(staleResult.cacheTier()).isEqualTo(CacheTier.NONE);
@@ -370,7 +370,7 @@ class RagCacheServiceTest {
         when(semanticCacheRepository.findBestMatchWithoutIncrement(scope.cacheScopeKey(), 2L, vec, 0.94d))
             .thenReturn(Optional.of(expiredEntry));
 
-        RagCacheService.CacheLookupResult expiredResult = service.lookup(scope, question, List.of());
+        RagCacheService.CacheLookupResult expiredResult = service.lookup(scope, question, List.of(), null);
         assertThat(expiredResult.isHit()).isFalse();
 
         SemanticCacheEntry subMillisecondEntry = new SemanticCacheEntry(
@@ -388,7 +388,7 @@ class RagCacheServiceTest {
         when(semanticCacheRepository.findBestMatchWithoutIncrement(scope.cacheScopeKey(), 2L, vec, 0.94d))
             .thenReturn(Optional.of(subMillisecondEntry));
 
-        RagCacheService.CacheLookupResult subMsResult = service.lookup(scope, question, List.of());
+        RagCacheService.CacheLookupResult subMsResult = service.lookup(scope, question, List.of(), null);
         assertThat(subMsResult.isHit()).isFalse();
         verify(redisTemplate, never()).execute(
             any(RedisScript.class),
@@ -686,7 +686,7 @@ class RagCacheServiceTest {
         when(valueOps.multiGet(anyList())).thenReturn(Arrays.asList("1", "{corrupt-json"));
         when(semanticCacheRepository.findBestMatchWithoutIncrement(anyString(), anyLong(), any(), anyDouble()))
             .thenReturn(Optional.empty());
-        assertThat(service.lookup(scope, "Câu hỏi corrupt?", List.of()).isHit()).isFalse();
+        assertThat(service.lookup(scope, "Câu hỏi corrupt?", List.of(), null).isHit()).isFalse();
     }
 
     private static RbacVectorScope employeeScope(UUID deptId) {

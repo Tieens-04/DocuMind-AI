@@ -83,7 +83,8 @@ class AuthControllerTest {
             "HR Department Manager",
             Role.DEPARTMENT_MANAGER,
             "jti-ctrl-1",
-            Instant.now().plusSeconds(900)
+            Instant.now().plusSeconds(900),
+            null
         );
 
         HandlerMethodArgumentResolver principalResolver = new HandlerMethodArgumentResolver() {

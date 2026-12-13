@@ -273,7 +273,7 @@ class LiveBgeM3CacheSlaBenchmarkTest {
         }
         List<Double> l1LookupMs = new ArrayList<>(l1Samples);
         for (int i = 0; i < l1Samples; i++) {
-            RagCacheService.CacheLookupResult res = ragCacheService.lookup(scope, baseQuestion, List.of());
+            RagCacheService.CacheLookupResult res = ragCacheService.lookup(scope, baseQuestion, List.of(), null);
             assertThat(res.cacheTier()).isEqualTo(CacheTier.L1);
             l1LookupMs.add(res.l1LookupNanos() / 1_000_000.0d);
         }
@@ -285,7 +285,7 @@ class LiveBgeM3CacheSlaBenchmarkTest {
             "Tổng số ngày nghỉ phép năm mà nhân viên chính thức tại DocuMind AI được hưởng là bao nhiêu?"
         );
         for (String warmup : l2WarmupParaphrases) {
-            RagCacheService.CacheLookupResult warmLookup = ragCacheService.lookup(scope, warmup, List.of());
+            RagCacheService.CacheLookupResult warmLookup = ragCacheService.lookup(scope, warmup, List.of(), null);
             assertThat(warmLookup.cacheTier()).isEqualTo(CacheTier.L2);
         }
 
@@ -307,7 +307,7 @@ class LiveBgeM3CacheSlaBenchmarkTest {
         long ver = ragCacheService.readAuthoritativeVersion(scope);
         for (String p : l2Paraphrases) {
             stringRedisTemplate.delete(RagCacheService.buildStandaloneL1Key(scope.cacheScopeKey(), ver, RagCacheService.hashStandaloneQuery(p)));
-            RagCacheService.CacheLookupResult lookup = ragCacheService.lookup(scope, p, List.of());
+            RagCacheService.CacheLookupResult lookup = ragCacheService.lookup(scope, p, List.of(), null);
             assertThat(lookup.cacheTier())
                 .as("Expected genuine L2 semantic hit (cosine >= 0.94) on bge-m3 for: %s", p)
                 .isEqualTo(CacheTier.L2);
@@ -348,7 +348,7 @@ class LiveBgeM3CacheSlaBenchmarkTest {
         var prevCtx = SecurityContextHolder.getContext();
         try {
             var principal = new CustomUserDetails(
-                userId, deptId, email, "Cache Benchmark User", Role.STANDARD_EMPLOYEE, "bench-jti", Instant.now().plusSeconds(900)
+                userId, deptId, email, "Cache Benchmark User", Role.STANDARD_EMPLOYEE, "bench-jti", Instant.now().plusSeconds(900), null
             );
             var ctx = SecurityContextHolder.createEmptyContext();
             ctx.setAuthentication(new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities()));

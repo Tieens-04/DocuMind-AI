@@ -23,8 +23,8 @@ class GoldenDatasetKpiBenchmarkUnitTest {
             "IN-TEST-1", "IN_SCOPE", "STANDARD_EMPLOYEE", "HR",
             "What is the rule?", "doc.pdf", 1, "alpha-secret", null
         );
-        CitationDto c1 = new CitationDto(UUID.randomUUID(), "doc.pdf", 1, null, 0.85d, "short excerpt one", null);
-        CitationDto c2 = new CitationDto(UUID.randomUUID(), "doc.pdf", 1, null, 0.82d, "short excerpt two", null);
+        CitationDto c1 = new CitationDto(UUID.randomUUID(), 1, "doc.pdf", 1, null, 0.85d, "short excerpt one", null);
+        CitationDto c2 = new CitationDto(UUID.randomUUID(), 1, "doc.pdf", 1, null, 0.82d, "short excerpt two", null);
         ChatAskResponse response = new ChatAskResponse(
             UUID.randomUUID(), UUID.randomUUID(), null, "Answer", false,
             List.of(c1, c2), "ollama", false, CacheTier.NONE, 10, 5, 100L
@@ -50,8 +50,8 @@ class GoldenDatasetKpiBenchmarkUnitTest {
             "IN-TEST-2", "IN_SCOPE", "STANDARD_EMPLOYEE", "IT",
             "What is the rule?", "doc.md", null, "alpha-secret", null
         );
-        CitationDto c1 = new CitationDto(UUID.randomUUID(), "doc.md", null, "Intro", 0.85d, "intro excerpt", null);
-        CitationDto c2 = new CitationDto(UUID.randomUUID(), "other.md", null, "Other", 0.82d, "other excerpt", null);
+        CitationDto c1 = new CitationDto(UUID.randomUUID(), 1, "doc.md", null, "Intro", 0.85d, "intro excerpt", null);
+        CitationDto c2 = new CitationDto(UUID.randomUUID(), 1, "other.md", null, "Other", 0.82d, "other excerpt", null);
         ChatAskResponse response = new ChatAskResponse(
             UUID.randomUUID(), UUID.randomUUID(), null, "Answer", false,
             List.of(c1, c2), "ollama", false, CacheTier.NONE, 10, 5, 100L
@@ -77,7 +77,7 @@ class GoldenDatasetKpiBenchmarkUnitTest {
             "IN-TEST-3", "IN_SCOPE", "STANDARD_EMPLOYEE", "HR",
             "What is the rule?", "doc.pdf", 2, "alpha-secret", null
         );
-        CitationDto c1 = new CitationDto(UUID.randomUUID(), "doc.pdf", 2, null, 0.88d, "contains alpha-secret in excerpt", null);
+        CitationDto c1 = new CitationDto(UUID.randomUUID(), 1, "doc.pdf", 2, null, 0.88d, "contains alpha-secret in excerpt", null);
         ChatAskResponse response = new ChatAskResponse(
             UUID.randomUUID(), UUID.randomUUID(), null, "Answer", false,
             List.of(c1), "ollama", false, CacheTier.NONE, 10, 5, 100L

@@ -88,6 +88,9 @@ class IntegrationTestSupportContractTest {
         RecordingTestChatModel cleanModel = new RecordingTestChatModel();
 
         ChatAskResponse safeResponse = new ChatAskResponse(
+            null,
+            null,
+            null,
             RagConstants.SAFE_REFUSAL_MESSAGE,
             true,
             List.of(),
@@ -99,6 +102,9 @@ class IntegrationTestSupportContractTest {
         assertThat(AbstractIntegrationTest.isSafeOosRefusalResponse(oosRbac, safeResponse, cleanModel)).isTrue();
 
         ChatAskResponse leakedAnswer = new ChatAskResponse(
+            null,
+            null,
+            null,
             "Hạn mức bảo lãnh là 120 TRIỆU đồng/năm.",
             true,
             List.of(),
@@ -112,6 +118,7 @@ class IntegrationTestSupportContractTest {
         // F-03 exact regression scenario: safe answer text, abstained=true, but citation excerpt leaks secret
         CitationDto leakedCitation = new CitationDto(
             UUID.randomUUID(),
+            1,
             "vn-hr-handbook-2026.pdf",
             3,
             null,
@@ -120,6 +127,9 @@ class IntegrationTestSupportContractTest {
             "https://minio.local/presigned"
         );
         ChatAskResponse leakedViaCitation = new ChatAskResponse(
+            null,
+            null,
+            null,
             RagConstants.SAFE_REFUSAL_MESSAGE,
             true,
             List.of(leakedCitation),
