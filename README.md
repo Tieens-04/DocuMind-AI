@@ -47,7 +47,7 @@ Deep-dive design rationales live in [`docs/adr/README.md`](docs/adr/README.md) (
 | **Exact-Code & Clause Retrieval (`7` queries)** | `100%` | **`100.00%`** (`MRR@5 = 1.000`) | [`eval/BENCHMARK_REPORT.md`](eval/BENCHMARK_REPORT.md) |
 | **Out-of-Scope & RBAC Hallucination Rate** | `0%` | **`0.00%`** (`0 / 20` violations) | [`eval/BENCHMARK_REPORT.md`](eval/BENCHMARK_REPORT.md) |
 | **Two-Tier Cache Hit Ratio (`130` queries)** | `>= 35%` | **`53.85%`** (`50` L1 + `20` L2, `0` bleed) | [`eval/BENCHMARK_REPORT.md`](eval/BENCHMARK_REPORT.md) |
-| **Backend Coverage (Testcontainers + JaCoCo)** | `>= 75%` | **`92.51%`** Line · **`76.46%`** Branch (`563` tests) | `.\mvnw.cmd verify` |
+| **Backend Coverage (Testcontainers + JaCoCo)** | `>= 75%` | **`93.53%`** Line · **`77.95%`** Branch (`611` executed / `624` total tests; `13` `-Dsmoke=true`) | `.\mvnw.cmd verify` |
 | **120-VU Mixed Load (`100` chats + `20` uploads)** | `0%` `5xx` | **`0.00%` `5xx`**, **`100%`** (`440/440`) checks | [`load-tests/LOAD_TEST_REPORT.md`](load-tests/LOAD_TEST_REPORT.md) |
 | **Cached L1 TTFT (`40` VUs, `p95`)** | `< 100ms` | **`88.05ms`** (`179.63ms` end-to-end) | [`load-tests/LOAD_TEST_REPORT.md`](load-tests/LOAD_TEST_REPORT.md) |
 
