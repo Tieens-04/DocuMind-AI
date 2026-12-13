@@ -297,6 +297,11 @@
                                         <include>com.documind.service.audit</include>
                                         <include>com.documind.service.admin</include>
                                         <include>com.documind.infrastructure.ratelimit</include>
+                                        <include>com.documind.controller</include>
+                                        <include>com.documind.controller.advice</include>
+                                        <include>com.documind.infrastructure.config</include>
+                                        <include>com.documind.service.maintenance</include>
+                                        <include>com.documind.repository</include>
                                     </includes>
                                     <limits>
                                         <limit>
