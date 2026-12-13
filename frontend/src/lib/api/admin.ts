@@ -129,6 +129,9 @@ export async function resetAdminUserPassword(
   });
 }
 
+export const ADMIN_DEPARTMENTS_PAGE_SIZE = 100;
+export const MAX_ADMIN_DEPARTMENT_PAGES = 50;
+
 export async function listAdminDepartmentsPage(
   params: AdminDepartmentsQuery = {},
   signal?: AbortSignal,
@@ -142,6 +145,26 @@ export async function listAdminDepartmentsPage(
     method: 'GET',
     signal,
   });
+}
+
+export async function listAllAdminDepartments(
+  signal?: AbortSignal,
+): Promise<AdminDepartmentResponse[]> {
+  const items: AdminDepartmentResponse[] = [];
+  for (let page = 0; page < MAX_ADMIN_DEPARTMENT_PAGES; page += 1) {
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    const res = await listAdminDepartmentsPage(
+      { page, size: ADMIN_DEPARTMENTS_PAGE_SIZE },
+      signal,
+    );
+    items.push(...res.items);
+    if (res.items.length === 0 || page + 1 >= res.totalPages) {
+      break;
+    }
+  }
+  return items;
 }
 
 export async function createAdminDepartment(
