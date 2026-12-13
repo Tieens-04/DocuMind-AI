@@ -126,7 +126,7 @@ class AuthFailClosedRedisUnavailableIntegrationTest {
         );
         assertThat(healthyMe.getStatusCode()).isEqualTo(HttpStatus.OK);
 
-        // 1. Pause Redis container to prove bounded 500ms Redis command timeout (R-04) + fail-closed 503 (R-07 / A01-04)
+        // 1. Pause Redis container to prove bounded 1500ms Redis command timeout (R-04) + fail-closed 503 (R-07 / A01-04)
         String containerId = isolatedRedisContainer.getContainerId();
         String initialRefreshToken = tokens.refreshToken();
         HttpHeaders refreshHeaders = new HttpHeaders();

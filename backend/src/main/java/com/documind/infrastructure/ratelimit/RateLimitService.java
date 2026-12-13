@@ -55,7 +55,11 @@ public class RateLimitService implements AutoCloseable {
 
     public static final String KEY_PREFIX = "documind:ratelimit:";
     private static final int KEY_LOCK_STRIPES = 1024;
-    private static final Duration DEFAULT_COMMAND_TIMEOUT = Duration.ofMillis(500);
+    private static final Duration DEFAULT_COMMAND_TIMEOUT = Duration.ofMillis(1500);
+    private static final long LOCK_WAIT_MULTIPLIER = 3L;
+    private static final Duration MAX_LOCK_WAIT_TIMEOUT = Duration.ofMillis(3000);
+    private static final Duration MAX_SCALABLE_COMMAND_TIMEOUT =
+        MAX_LOCK_WAIT_TIMEOUT.dividedBy(LOCK_WAIT_MULTIPLIER);
     private static final Duration DEFAULT_CONNECT_BACKOFF = Duration.ofMillis(500);
     private static final long NANOS_PER_SECOND = 1_000_000_000L;
 
@@ -446,9 +450,9 @@ public class RateLimitService implements AutoCloseable {
 
     private ReentrantLock acquireKeyLock(String key) {
         ReentrantLock keyLock = lockForKey(key);
-        long timeoutMs = resolveLockTimeout().toMillis();
+        long timeoutNanos = resolveLockTimeout().toNanos();
         try {
-            if (!keyLock.tryLock(timeoutMs, TimeUnit.MILLISECONDS)) {
+            if (!keyLock.tryLock(timeoutNanos, TimeUnit.NANOSECONDS)) {
                 throw new RateLimitStoreUnavailableException("Rate limiting store is temporarily unavailable");
             }
             return keyLock;
@@ -458,7 +462,7 @@ public class RateLimitService implements AutoCloseable {
         }
     }
 
-    private Duration resolveLockTimeout() {
+    private Duration resolveCommandTimeout() {
         if (fixedRedisUri != null) {
             return resolveEffectiveTimeout(fixedRedisUri.getTimeout());
         }
@@ -469,6 +473,14 @@ public class RateLimitService implements AutoCloseable {
             return resolveEffectiveTimeout(factory.getClientConfiguration().getCommandTimeout());
         }
         return DEFAULT_COMMAND_TIMEOUT;
+    }
+
+    Duration resolveLockTimeout() {
+        Duration commandTimeout = resolveCommandTimeout();
+        if (commandTimeout.compareTo(MAX_SCALABLE_COMMAND_TIMEOUT) >= 0) {
+            return MAX_LOCK_WAIT_TIMEOUT;
+        }
+        return commandTimeout.multipliedBy(LOCK_WAIT_MULTIPLIER);
     }
 
     ReentrantLock lockForKey(String key) {

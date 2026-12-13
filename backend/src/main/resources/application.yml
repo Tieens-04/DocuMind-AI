@@ -58,7 +58,7 @@ spring:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6380}
       password: ${REDIS_PASSWORD:}
-      timeout: ${REDIS_TIMEOUT:500ms}
+      timeout: ${REDIS_TIMEOUT:1500ms}
       connect-timeout: ${REDIS_CONNECT_TIMEOUT:1s}
       repositories:
         enabled: false
