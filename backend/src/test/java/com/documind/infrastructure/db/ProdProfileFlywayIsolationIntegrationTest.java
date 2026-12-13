@@ -36,6 +36,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
     properties = {
         "DOCUMIND_ENV_FILE=.env.test-isolated",
+        "spring.data.redis.password=prod_test_redis_strong_secret_2026",
         "documind.security.jwt.secret=prod-isolated-test-jwt-hmac-secret-key-2026-strong-32b",
         "documind.security.cors.allowed-origins=https://app.documind.ai",
         "documind.storage.access-key=prod_test_minio_user",
@@ -68,6 +69,7 @@ class ProdProfileFlywayIsolationIntegrationTest {
         assertThat(environment.getProperty("spring.flyway.baseline-on-migrate", Boolean.class)).isFalse();
         assertThat(environment.getProperty("spring.jpa.hibernate.ddl-auto")).isEqualTo("validate");
         assertThat(environment.getProperty("spring.data.redis.repositories.enabled", Boolean.class)).isFalse();
+        assertThat(environment.getProperty("spring.data.redis.password")).isNotBlank();
         assertThat(environment.getProperty("server.error.include-stacktrace")).isEqualTo("never");
         assertThat(environment.getProperty("server.error.include-message")).isEqualTo("never");
         assertThat(environment.getProperty("server.error.include-binding-errors")).isEqualTo("never");

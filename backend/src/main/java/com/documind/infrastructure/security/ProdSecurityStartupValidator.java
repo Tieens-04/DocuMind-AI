@@ -17,7 +17,8 @@ import java.util.Locale;
 
 /**
  * Fails closed at startup when the {@code prod} profile is active with insecure dev fallback,
- * default credentials, missing/dev CORS allowlist origins, or loopback {@code PUBLIC_BASE_URL}.
+ * missing or default credentials (Postgres, Redis, MinIO), missing/dev CORS allowlist origins,
+ * or loopback {@code PUBLIC_BASE_URL}.
  */
 @Component
 public class ProdSecurityStartupValidator implements SmartInitializingSingleton {
@@ -51,6 +52,7 @@ public class ProdSecurityStartupValidator implements SmartInitializingSingleton 
         }
         validateDevCallerFallbackDisabled();
         validateDatasourcePassword();
+        validateRedisPassword();
         validateMinioCredentials();
         validateCorsOrigins();
         validatePublicBaseUrl();
@@ -85,6 +87,15 @@ public class ProdSecurityStartupValidator implements SmartInitializingSingleton 
         if (DEFAULT_DEV_DB_PASSWORD.equals(detailsPassword.trim())) {
             throw new IllegalStateException(
                 "POSTGRES_PASSWORD must be overridden from the dev default in prod profile"
+            );
+        }
+    }
+
+    private void validateRedisPassword() {
+        String configuredPassword = environment.getProperty("spring.data.redis.password");
+        if (configuredPassword == null || configuredPassword.isBlank()) {
+            throw new IllegalStateException(
+                "REDIS_PASSWORD (spring.data.redis.password) must not be blank in prod profile"
             );
         }
     }
