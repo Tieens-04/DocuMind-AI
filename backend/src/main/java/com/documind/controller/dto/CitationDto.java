@@ -51,18 +51,6 @@ public record CitationDto(
         this.presignedUrl = presignedUrl;
     }
 
-    public CitationDto(
-        UUID documentId,
-        String fileName,
-        Integer pageNumber,
-        String sectionHeading,
-        double similarityScore,
-        String excerpt,
-        String presignedUrl
-    ) {
-        this(documentId, null, fileName, pageNumber, sectionHeading, similarityScore, excerpt, presignedUrl);
-    }
-
     /**
      * Maps this API citation to the persistent JSONB payload stored in {@code chat_messages.citations}
      * and {@code semantic_cache.citations}.

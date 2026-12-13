@@ -36,25 +36,4 @@ public record CitationPayload(
         this.similarityScore = similarityScore;
         this.excerpt = excerpt;
     }
-
-    public CitationPayload(
-        UUID documentId,
-        String fileName,
-        Integer pageNumber,
-        String sectionHeading,
-        double similarityScore,
-        String excerpt
-    ) {
-        this(documentId, null, fileName, pageNumber, sectionHeading, similarityScore, excerpt);
-    }
-
-    public CitationPayload(
-        UUID documentId,
-        String fileName,
-        Integer pageNumber,
-        double similarityScore,
-        String excerpt
-    ) {
-        this(documentId, null, fileName, pageNumber, null, similarityScore, excerpt);
-    }
 }

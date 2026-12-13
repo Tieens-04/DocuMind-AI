@@ -35,18 +35,6 @@ public final class CustomUserDetails implements UserDetails {
         String fullName,
         Role role,
         String tokenJti,
-        Instant tokenExpiresAt
-    ) {
-        this(userId, departmentId, email, fullName, role, tokenJti, tokenExpiresAt, null);
-    }
-
-    public CustomUserDetails(
-        UUID userId,
-        UUID departmentId,
-        String email,
-        String fullName,
-        Role role,
-        String tokenJti,
         Instant tokenExpiresAt,
         UUID sessionId
     ) {

@@ -16,7 +16,6 @@ import com.documind.domain.model.CitationPayload;
 import com.documind.exception.DocumentAccessDeniedException;
 import com.documind.exception.InvalidChatRequestException;
 import com.documind.exception.ResourceNotFoundException;
-import com.documind.infrastructure.security.ClientIpResolver;
 import com.documind.infrastructure.security.DocumentPreviewTokenService;
 import com.documind.infrastructure.storage.MinioStorageService;
 import com.documind.repository.AuditLogRepository;
@@ -39,7 +38,6 @@ import org.springframework.core.task.SyncTaskExecutor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
-import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -399,36 +397,6 @@ public class ChatSessionService {
     }
 
     /**
-     * Records a {@code 502} provider-failure {@link AuditLogEntity} while locking any existing target session
-     * so concurrent deletion cannot trigger foreign-key violations on commit.
-     */
-    @PreAuthorize("hasAnyRole('SYSTEM_ADMIN', 'DEPARTMENT_MANAGER', 'STANDARD_EMPLOYEE')")
-    public void recordFailureAudit(
-        UserEntity actor,
-        UUID auditDepartmentId,
-        UUID sessionId,
-        String queryText,
-        int promptTokens,
-        int completionTokens,
-        long latencyMs,
-        String failedProvider,
-        String ipAddress
-    ) {
-        recordFailureAudit(
-            actor,
-            auditDepartmentId,
-            sessionId,
-            queryText,
-            promptTokens,
-            completionTokens,
-            latencyMs,
-            failedProvider,
-            HttpStatus.BAD_GATEWAY.value(),
-            ipAddress
-        );
-    }
-
-    /**
      * Records a non-200 failure or client-abort ({@code 499} / {@code 502} / {@code 504}) {@link AuditLogEntity}
      * while locking any existing target session so concurrent deletion cannot trigger foreign-key violations on commit.
      */
@@ -724,10 +692,6 @@ public class ChatSessionService {
         }
     }
 
-    public static String truncateIp(String ipAddress) {
-        return ClientIpResolver.normalize(ipAddress);
-    }
-
     public record CompletedTurnCommand(
         UserEntity actor,
         UUID auditDepartmentId,
@@ -747,39 +711,6 @@ public class ChatSessionService {
         public CompletedTurnCommand {
             citations = citations != null ? List.copyOf(citations) : List.of();
             cacheTier = cacheTier != null ? cacheTier : CacheTier.NONE;
-        }
-
-        public CompletedTurnCommand(
-            UserEntity actor,
-            UUID auditDepartmentId,
-            UUID sessionId,
-            String userQuestion,
-            String rewrittenQuery,
-            String assistantAnswer,
-            List<CitationDto> citations,
-            boolean abstained,
-            String modelProvider,
-            int promptTokens,
-            int completionTokens,
-            long latencyMs,
-            String ipAddress
-        ) {
-            this(
-                actor,
-                auditDepartmentId,
-                sessionId,
-                userQuestion,
-                rewrittenQuery,
-                assistantAnswer,
-                citations,
-                abstained,
-                modelProvider,
-                CacheTier.NONE,
-                promptTokens,
-                completionTokens,
-                latencyMs,
-                ipAddress
-            );
         }
     }
 

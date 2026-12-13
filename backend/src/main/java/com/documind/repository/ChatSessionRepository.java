@@ -9,7 +9,6 @@ import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
-import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -17,8 +16,6 @@ import java.util.UUID;
  * Spring Data JPA repository for {@link ChatSessionEntity} ownership-scoped queries.
  */
 public interface ChatSessionRepository extends JpaRepository<ChatSessionEntity, UUID> {
-
-    List<ChatSessionEntity> findByUserIdOrderByUpdatedAtDesc(UUID userId);
 
     Page<ChatSessionEntity> findByUserId(UUID userId, Pageable pageable);
 

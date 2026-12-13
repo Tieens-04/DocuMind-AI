@@ -364,18 +364,6 @@ public class DocumentService {
         UUID filterDepartmentId,
         DocumentStatus status,
         AccessLevel accessLevel,
-        int page,
-        int size,
-        CallerContext caller
-    ) {
-        return listDocuments(filterDepartmentId, status, accessLevel, null, page, size, caller);
-    }
-
-    @PreAuthorize("hasAnyRole('SYSTEM_ADMIN', 'DEPARTMENT_MANAGER', 'STANDARD_EMPLOYEE')")
-    public PageResponse<DocumentResponse> listDocuments(
-        UUID filterDepartmentId,
-        DocumentStatus status,
-        AccessLevel accessLevel,
         String query,
         int page,
         int size,

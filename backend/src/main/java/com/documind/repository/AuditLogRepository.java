@@ -1,7 +1,6 @@
 package com.documind.repository;
 
 import com.documind.domain.entity.AuditLogEntity;
-import com.documind.domain.enums.AuditActionType;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
@@ -21,10 +20,6 @@ import java.util.UUID;
  * and native PostgreSQL FinOps aggregation projections.
  */
 public interface AuditLogRepository extends JpaRepository<AuditLogEntity, UUID>, JpaSpecificationExecutor<AuditLogEntity> {
-
-    Page<AuditLogEntity> findByDepartmentIdOrderByCreatedAtDesc(UUID departmentId, Pageable pageable);
-
-    Page<AuditLogEntity> findByActionTypeOrderByCreatedAtDesc(AuditActionType actionType, Pageable pageable);
 
     @Override
     @EntityGraph(attributePaths = {"user", "department"})

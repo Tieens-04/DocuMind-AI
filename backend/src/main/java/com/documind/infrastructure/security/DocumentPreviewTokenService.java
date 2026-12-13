@@ -342,29 +342,5 @@ public class DocumentPreviewTokenService {
         Instant expiresAt,
         UUID sessionId
     ) {
-        public VerifiedPreviewClaims(
-            UUID documentId,
-            int docVersion,
-            UUID userId,
-            UUID departmentId,
-            Role role,
-            boolean jwtAuthenticated,
-            String accessTokenJti,
-            Instant issuedAt,
-            Instant expiresAt
-        ) {
-            this(
-                documentId,
-                docVersion,
-                userId,
-                departmentId,
-                role,
-                jwtAuthenticated,
-                accessTokenJti,
-                issuedAt,
-                expiresAt,
-                null
-            );
-        }
     }
 }

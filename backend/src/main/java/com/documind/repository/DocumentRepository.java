@@ -33,8 +33,6 @@ public interface DocumentRepository extends JpaRepository<DocumentEntity, UUID>,
 
     boolean existsByDepartmentId(UUID departmentId);
 
-    boolean existsByDepartmentIdAndFileHash(UUID departmentId, String fileHash);
-
     Optional<DocumentEntity> findByDepartmentIdAndFileHash(UUID departmentId, String fileHash);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
@@ -53,8 +51,6 @@ public interface DocumentRepository extends JpaRepository<DocumentEntity, UUID>,
         nativeQuery = true
     )
     int deleteChunksBeforeVersion(@Param("documentId") UUID documentId, @Param("keepVersion") int keepVersion);
-
-    List<DocumentEntity> findByDepartmentIdOrderByCreatedAtDesc(UUID departmentId);
 
     @Transactional
     @Modifying(clearAutomatically = true, flushAutomatically = true)
@@ -151,25 +147,6 @@ public interface DocumentRepository extends JpaRepository<DocumentEntity, UUID>,
      * {@code SYSTEM_ADMIN} sees all; {@code DEPARTMENT_MANAGER} sees {@code PUBLIC} or own department;
      * {@code STANDARD_EMPLOYEE} sees {@code PUBLIC} or own-department {@code DEPARTMENT} (never {@code CONFIDENTIAL}).
      */
-    default Page<DocumentEntity> findAllVisible(
-        UUID callerDepartmentId,
-        Role callerRole,
-        UUID filterDepartmentId,
-        DocumentStatus status,
-        AccessLevel accessLevel,
-        Pageable pageable
-    ) {
-        return findAllVisible(
-            callerDepartmentId,
-            callerRole,
-            filterDepartmentId,
-            status,
-            accessLevel,
-            null,
-            pageable
-        );
-    }
-
     default Page<DocumentEntity> findAllVisible(
         UUID callerDepartmentId,
         Role callerRole,

@@ -150,22 +150,11 @@ public class RagCacheService {
     }
 
     /**
-     * Resolves the authoritative DB cache version for {@code scope}, checks L1 exact cache in Redis
+     * Resolves the authoritative DB cache version for {@code scope} (optionally reusing
+     * {@code preloadedCallerDepartmentVersion} fetched in the caller's request-scoped user query to
+     * avoid a redundant DB roundtrip on department-scoped L1 hits), checks L1 exact cache in Redis
      * (and L2 semantic cache in {@code pgvector} for standalone turns), verifies live document permissions
      * and versions before replay, and promotes valid L2 hits to L1 bounded by L2 expiry.
-     */
-    public CacheLookupResult lookup(
-        RbacVectorScope scope,
-        String normalizedQuestion,
-        List<ChatMessageEntity> recentHistory
-    ) {
-        return lookup(scope, normalizedQuestion, recentHistory, null);
-    }
-
-    /**
-     * Variant of {@link #lookup(RbacVectorScope, String, List)} accepting an optional authoritative
-     * {@code departments.cache_version} already fetched in the caller's request-scoped user query
-     * to avoid a redundant DB roundtrip on department-scoped L1 hits.
      */
     public CacheLookupResult lookup(
         RbacVectorScope scope,
