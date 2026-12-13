@@ -15,13 +15,15 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class ProdSecurityStartupValidatorTest {
 
     private static final String STRONG_DB_PASSWORD = "prod-strong-db-password-2026";
+    private static final String STRONG_REDIS_PASSWORD = "prod-strong-redis-password-2026";
     private static final String STRONG_MINIO_USER = "prod_minio_service_user";
     private static final String STRONG_MINIO_SECRET = "prod-strong-minio-secret-2026";
 
     @Test
     void skipsValidationWhenProdProfileIsInactive() {
         MockEnvironment env = new MockEnvironment()
-            .withProperty("spring.datasource.password", ProdSecurityStartupValidator.DEFAULT_DEV_DB_PASSWORD);
+            .withProperty("spring.datasource.password", ProdSecurityStartupValidator.DEFAULT_DEV_DB_PASSWORD)
+            .withProperty("spring.data.redis.password", "");
         env.setActiveProfiles("dev");
         StorageProperties devStorage = new StorageProperties(
             "http://localhost:9000",
@@ -47,6 +49,7 @@ class ProdSecurityStartupValidatorTest {
     @Test
     void passesInProdWithIndexedCorsPropertyAndServiceConnectionPassword() {
         MockEnvironment env = new MockEnvironment()
+            .withProperty("spring.data.redis.password", STRONG_REDIS_PASSWORD)
             .withProperty("documind.security.cors.allowed-origins[0]", "https://app.documind.ai");
         env.setActiveProfiles("prod");
         StaticListableBeanFactory beanFactory = new StaticListableBeanFactory();
@@ -94,6 +97,22 @@ class ProdSecurityStartupValidatorTest {
         assertThatThrownBy(defaultDbValidator::validate)
             .isInstanceOf(IllegalStateException.class)
             .hasMessageContaining("POSTGRES_PASSWORD");
+    }
+
+    @Test
+    void failsClosedInProdWhenRedisPasswordIsMissingOrBlank() {
+        for (String missingOrBlank : new String[] {null, "", "   "}) {
+            ProdSecurityStartupValidator validator = new ProdSecurityStartupValidator(
+                prodEnv(STRONG_DB_PASSWORD, missingOrBlank, "https://app.documind.ai"),
+                strongStorage(),
+                emptyJdbcProvider()
+            );
+
+            assertThatThrownBy(validator::validate)
+                .as("Redis password '%s' must fail closed in prod", missingOrBlank)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("REDIS_PASSWORD");
+        }
     }
 
     @Test
@@ -192,6 +211,7 @@ class ProdSecurityStartupValidatorTest {
 
         MockEnvironment indexedMixedEnv = new MockEnvironment()
             .withProperty("spring.datasource.password", STRONG_DB_PASSWORD)
+            .withProperty("spring.data.redis.password", STRONG_REDIS_PASSWORD)
             .withProperty("documind.security.cors.allowed-origins[0]", "https://app.documind.ai")
             .withProperty("documind.security.cors.allowed-origins[1]", "http://127.0.0.1:3002");
         indexedMixedEnv.setActiveProfiles("prod");
@@ -275,10 +295,17 @@ class ProdSecurityStartupValidatorTest {
     }
 
     private static MockEnvironment prodEnv(String dbPassword, String corsOrigins) {
+        return prodEnv(dbPassword, STRONG_REDIS_PASSWORD, corsOrigins);
+    }
+
+    private static MockEnvironment prodEnv(String dbPassword, String redisPassword, String corsOrigins) {
         MockEnvironment env = new MockEnvironment();
         env.setActiveProfiles("prod");
         if (dbPassword != null) {
             env.setProperty("spring.datasource.password", dbPassword);
+        }
+        if (redisPassword != null) {
+            env.setProperty("spring.data.redis.password", redisPassword);
         }
         if (corsOrigins != null) {
             env.setProperty("documind.security.cors.allowed-origins", corsOrigins);
