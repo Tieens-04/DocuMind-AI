@@ -3,6 +3,13 @@ package com.documind.infrastructure.ratelimit;
 import com.documind.domain.enums.Role;
 import com.documind.exception.RateLimitStoreUnavailableException;
 import com.documind.service.document.CallerContext;
+import io.github.bucket4j.BucketConfiguration;
+import io.github.bucket4j.ConsumptionProbe;
+import io.github.bucket4j.VerboseBucket;
+import io.github.bucket4j.VerboseResult;
+import io.github.bucket4j.distributed.BucketProxy;
+import io.github.bucket4j.distributed.proxy.RemoteBucketBuilder;
+import io.github.bucket4j.redis.lettuce.cas.LettuceBasedProxyManager;
 import io.lettuce.core.RedisClient;
 import io.lettuce.core.RedisConnectionException;
 import io.lettuce.core.RedisURI;
@@ -12,12 +19,16 @@ import io.lettuce.core.codec.RedisCodec;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -286,6 +297,116 @@ class RateLimitServiceTest {
                 release.countDown();
                 holder.join(2000);
             }
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void serializesConcurrentSameKeyCallsWithinScaledLockWaitBudget() throws Exception {
+        RedisURI boundedUri = RedisURI.builder()
+            .withHost("localhost")
+            .withPort(6380)
+            .withTimeout(Duration.ofMillis(250))
+            .build();
+        RedisClient redisClient = mock(RedisClient.class);
+        StatefulRedisConnection<String, byte[]> conn = mock(StatefulRedisConnection.class);
+        when(conn.isOpen()).thenReturn(true);
+
+        LettuceBasedProxyManager<String> proxyManager = mock(LettuceBasedProxyManager.class);
+        RemoteBucketBuilder<String> bucketBuilder = mock(RemoteBucketBuilder.class);
+        BucketProxy bucketProxy = mock(BucketProxy.class);
+        VerboseBucket verboseBucket = mock(VerboseBucket.class);
+        AtomicReference<BucketConfiguration> requestedConfig = new AtomicReference<>();
+
+        when(proxyManager.builder()).thenReturn(bucketBuilder);
+        when(bucketBuilder.build(any(String.class), any(Supplier.class))).thenAnswer(inv -> {
+            Supplier<BucketConfiguration> supplier = inv.getArgument(1);
+            requestedConfig.set(supplier.get());
+            return bucketProxy;
+        });
+        when(bucketProxy.asVerbose()).thenReturn(verboseBucket);
+        when(verboseBucket.tryConsumeAndReturnRemaining(1L)).thenAnswer(inv -> {
+            Thread.sleep(100);
+            VerboseResult<ConsumptionProbe> result = mock(VerboseResult.class);
+            when(result.getValue()).thenReturn(ConsumptionProbe.consumed(14L, 0L));
+            when(result.getConfiguration()).thenReturn(requestedConfig.get());
+            return result;
+        });
+
+        RateLimitService.ActiveLimiterState stubState = new RateLimitService.ActiveLimiterState(conn, proxyManager);
+        try (RateLimitService service = new RateLimitService(
+            redisClient,
+            boundedUri,
+            () -> null,
+            RateLimitProperties.defaults(),
+            Duration.ofMillis(500)
+        ) {
+            @Override
+            ActiveLimiterState ensureState() {
+                return stubState;
+            }
+        }) {
+            int threads = 5;
+            CyclicBarrier barrier = new CyclicBarrier(threads);
+            List<Throwable> errors = new CopyOnWriteArrayList<>();
+            List<Thread> workers = new java.util.ArrayList<>(threads);
+            for (int i = 0; i < threads; i++) {
+                workers.add(Thread.ofVirtual().start(() -> {
+                    try {
+                        barrier.await(2, TimeUnit.SECONDS);
+                        service.consume(RateLimitOperation.CHAT, CALLER, CALLER.departmentId(), "/api/v1/chat/stream");
+                    } catch (Throwable ex) {
+                        errors.add(ex);
+                    }
+                }));
+            }
+            for (Thread worker : workers) {
+                worker.join(5000);
+                assertThat(worker.isAlive()).isFalse();
+            }
+            assertThat(errors).isEmpty();
+            assertThat(service.resolveLockTimeout()).isEqualTo(Duration.ofMillis(750));
+        }
+
+        assertThat(uriLockTimeout(Duration.ofMillis(120))).isEqualTo(Duration.ofMillis(360));
+        assertThat(uriLockTimeout(Duration.ofMillis(1000))).isEqualTo(Duration.ofMillis(3000));
+        assertThat(uriLockTimeout(Duration.ofMillis(1500))).isEqualTo(Duration.ofMillis(3000));
+        assertThat(uriLockTimeout(Duration.ofMillis(5000))).isEqualTo(Duration.ofMillis(3000));
+
+        org.springframework.beans.factory.ObjectProvider<org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory> factoryProvider =
+            mock(org.springframework.beans.factory.ObjectProvider.class);
+        org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory factory =
+            mock(org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory.class);
+        when(factoryProvider.getIfAvailable()).thenReturn(factory);
+        when(factory.getClientConfiguration()).thenReturn(
+            org.springframework.data.redis.connection.lettuce.LettuceClientConfiguration.builder()
+                .commandTimeout(Duration.ofMillis(250))
+                .build()
+        );
+        try (RateLimitService factory250 = new RateLimitService(factoryProvider, null, RateLimitProperties.defaults())) {
+            assertThat(factory250.resolveLockTimeout()).isEqualTo(Duration.ofMillis(750));
+        }
+
+        when(factory.getClientConfiguration()).thenReturn(null);
+        try (RateLimitService factoryDefault = new RateLimitService(factoryProvider, null, RateLimitProperties.defaults())) {
+            assertThat(factoryDefault.resolveLockTimeout()).isEqualTo(Duration.ofMillis(3000));
+        }
+    }
+
+    private static Duration uriLockTimeout(Duration commandTimeout) {
+        RedisURI uri = RedisURI.builder()
+            .withHost("localhost")
+            .withPort(6380)
+            .withTimeout(commandTimeout)
+            .build();
+        try (RateLimitService service = new RateLimitService(
+            mock(RedisClient.class),
+            uri,
+            () -> null,
+            RateLimitProperties.defaults(),
+            Duration.ofMillis(500)
+        )) {
+            return service.resolveLockTimeout();
         }
     }
 }
